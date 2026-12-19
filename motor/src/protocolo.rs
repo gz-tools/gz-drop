@@ -17,12 +17,24 @@ pub struct EntradaManifiesto {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Manifiesto {
     pub version: u32,
+    /// Identifica el envío; las conexiones extra se unen con él.
+    pub sesion: u64,
+    pub id_dispositivo: String,
+    /// Alias de quien envía.
     pub dispositivo: String,
     pub carriles: u32,
     /// Conexiones QUIC en paralelo. Cada conexión se procesa en un núcleo,
     /// así que repartir los carriles entre varias aprovecha más CPU.
     pub conexiones: u32,
     pub archivos: Vec<EntradaManifiesto>,
+}
+
+/// Primer mensaje de cada conexión: un envío nuevo o una conexión extra de un envío en curso.
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum Saludo {
+    Manifiesto(Manifiesto),
+    Union { sesion: u64 },
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -34,6 +46,18 @@ pub struct Respuesta {
     /// Por archivo: índices de bloques ya recibidos y verificados (reanudación).
     pub hechos: Vec<Vec<u32>>,
 }
+
+/// El receptor dijo que no (o no contestó a tiempo).
+#[derive(Debug)]
+pub struct Rechazado(pub String);
+
+impl std::fmt::Display for Rechazado {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "el receptor rechazó el envío: {}", self.0)
+    }
+}
+
+impl std::error::Error for Rechazado {}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Resumen {
@@ -101,7 +125,10 @@ pub async fn recibir_json<T: DeserializeOwned>(r: &mut quinn::RecvStream) -> Res
     let mut largo = [0u8; 4];
     r.read_exact(&mut largo).await?;
     let n = u32::from_le_bytes(largo) as usize;
-    ensure!(n <= 64 << 20, "mensaje de control demasiado grande ({n} bytes)");
+    ensure!(
+        n <= 64 << 20,
+        "mensaje de control demasiado grande ({n} bytes)"
+    );
     let mut datos = vec![0u8; n];
     r.read_exact(&mut datos).await?;
     Ok(serde_json::from_slice(&datos)?)

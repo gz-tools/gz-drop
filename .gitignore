@@ -1,3 +1,5 @@
 /target
 *.gzpart
 *.gzpart.estado
+/node_modules
+/dist

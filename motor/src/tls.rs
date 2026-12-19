@@ -47,7 +47,11 @@ pub fn nueva_identidad(nombre: &str) -> Result<Identidad> {
     let cert = ck.cert.der().clone();
     let huella = blake3::hash(&cert).to_hex().to_string();
     let clave = PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()).into();
-    Ok(Identidad { cert, clave, huella })
+    Ok(Identidad {
+        cert,
+        clave,
+        huella,
+    })
 }
 
 pub fn config_servidor(id: &Identidad) -> Result<quinn::ServerConfig> {
@@ -98,7 +102,12 @@ impl ServerCertVerifier for AceptarCualquiera {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(mensaje, cert, dss, &self.0.signature_verification_algorithms)
+        rustls::crypto::verify_tls12_signature(
+            mensaje,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
 
     fn verify_tls13_signature(
@@ -107,7 +116,12 @@ impl ServerCertVerifier for AceptarCualquiera {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(mensaje, cert, dss, &self.0.signature_verification_algorithms)
+        rustls::crypto::verify_tls13_signature(
+            mensaje,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {

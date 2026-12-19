@@ -8,6 +8,7 @@
 //! y puede reanudar un envío cortado sabiendo qué bloques ya son buenos.
 //! Los archivos pequeños van seguidos por el mismo carril, sin una petición por archivo.
 
+pub mod descubrimiento;
 pub mod disco;
 pub mod emisor;
 pub mod protocolo;

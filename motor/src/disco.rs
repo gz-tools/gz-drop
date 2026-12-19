@@ -18,10 +18,19 @@ pub struct ArchivoLocal {
 pub fn recorrer(rutas: &[PathBuf]) -> Result<Vec<ArchivoLocal>> {
     let mut lista = Vec::new();
     for r in rutas {
-        let meta = std::fs::metadata(r).with_context(|| format!("no se puede leer {}", r.display()))?;
+        let meta =
+            std::fs::metadata(r).with_context(|| format!("no se puede leer {}", r.display()))?;
         if meta.is_file() {
-            let nombre = r.file_name().context("ruta sin nombre")?.to_string_lossy().into_owned();
-            lista.push(ArchivoLocal { ruta: r.clone(), relativa: nombre, tamano: meta.len() });
+            let nombre = r
+                .file_name()
+                .context("ruta sin nombre")?
+                .to_string_lossy()
+                .into_owned();
+            lista.push(ArchivoLocal {
+                ruta: r.clone(),
+                relativa: nombre,
+                tamano: meta.len(),
+            });
             continue;
         }
         let base = r.parent().unwrap_or(Path::new(""));
@@ -36,7 +45,11 @@ pub fn recorrer(rutas: &[PathBuf]) -> Result<Vec<ArchivoLocal>> {
                 .map(|c| c.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            lista.push(ArchivoLocal { ruta: e.path().to_path_buf(), relativa, tamano: e.metadata()?.len() });
+            lista.push(ArchivoLocal {
+                ruta: e.path().to_path_buf(),
+                relativa,
+                tamano: e.metadata()?.len(),
+            });
         }
     }
     Ok(lista)
@@ -50,7 +63,10 @@ pub fn ruta_segura(base: &Path, relativa: &str) -> Result<PathBuf> {
             && parte != "."
             && parte != ".."
             && !parte.contains(['\\', ':', '\0'])
-            && matches!(Path::new(parte).components().next(), Some(Component::Normal(_)));
+            && matches!(
+                Path::new(parte).components().next(),
+                Some(Component::Normal(_))
+            );
         if !valida {
             bail!("ruta no permitida: {relativa:?}");
         }

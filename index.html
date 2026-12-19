@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="/gz-drop.svg" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <title>GZ Drop</title>
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <header>
+      <img src="/gz-drop.svg" alt="" class="logo" />
+      <div class="marca">
+        <h1>GZ Drop</h1>
+        <p>Envía a tus dispositivos de esta red</p>
+      </div>
+      <div class="yo">
+        <span class="etiqueta">Te ven como</span>
+        <button type="button" id="alias" title="Cambiar cómo te ven los demás"></button>
+        <form id="alias-form" hidden>
+          <input id="alias-input" maxlength="40" autocomplete="off" spellcheck="false" aria-label="Cómo te ven los demás" />
+          <button type="submit">Guardar</button>
+        </form>
+      </div>
+    </header>
+
+    <main>
+      <section id="salida" aria-labelledby="salida-titulo">
+        <div class="cabeza">
+          <h2 id="salida-titulo">Qué enviar</h2>
+          <button type="button" class="quieto" id="vaciar" hidden>Vaciar</button>
+        </div>
+        <div id="zona">
+          <div id="zona-vacia">
+            <svg viewBox="0 0 48 48" aria-hidden="true" class="gota"><path d="M24 4C24 4 10 21 10 30a14 14 0 0 0 28 0C38 21 24 4 24 4Z" /><path d="M24 20v15m-6-6 6 6 6-6" class="flecha" /></svg>
+            <p><b>Suelta aquí archivos o carpetas</b></p>
+            <p class="flojo">o elígelos</p>
+          </div>
+          <ul id="lista"></ul>
+          <div class="botones">
+            <button type="button" id="mas-archivos">Archivos</button>
+            <button type="button" id="mas-carpeta">Carpeta</button>
+          </div>
+        </div>
+        <p id="resumen" class="flojo"></p>
+      </section>
+
+      <section id="cerca" aria-labelledby="cerca-titulo">
+        <div class="cabeza">
+          <h2 id="cerca-titulo">Cerca de ti</h2>
+          <span class="buscando" aria-hidden="true"><i></i>Buscando</span>
+        </div>
+        <ul id="dispositivos"></ul>
+        <div id="nadie">
+          <p><b>Todavía no hay nadie</b></p>
+          <p class="flojo">Abre GZ Drop en el otro dispositivo, conectado a la misma red.</p>
+        </div>
+        <p id="pista" class="pista" hidden>Primero elige qué enviar.</p>
+        <details id="por-ip">
+          <summary>¿No aparece? Búscalo por su IP</summary>
+          <form id="ip-form">
+            <input id="ip" inputmode="decimal" placeholder="192.168.1.20" autocomplete="off" aria-label="IP del otro dispositivo" />
+            <button type="submit">Buscar</button>
+          </form>
+          <p id="ip-aviso" class="flojo" aria-live="polite"></p>
+        </details>
+      </section>
+
+      <section id="transferencias" hidden aria-labelledby="trans-titulo">
+        <div class="cabeza">
+          <h2 id="trans-titulo">Envíos</h2>
+          <button type="button" class="quieto" id="limpiar">Quitar los terminados</button>
+        </div>
+        <ul id="filas"></ul>
+      </section>
+    </main>
+
+    <footer>
+      <span class="flojo">Lo que recibas se guarda en</span>
+      <button type="button" class="quieto" id="destino" title="Cambiar la carpeta"></button>
+      <button type="button" class="quieto" id="abrir">Abrir carpeta</button>
+    </footer>
+
+    <dialog id="solicitud" aria-labelledby="sol-titulo">
+      <h2 id="sol-titulo"></h2>
+      <p id="sol-detalle" class="flojo"></p>
+      <ul id="sol-archivos"></ul>
+      <div class="acciones">
+        <button type="button" class="quieto" id="sol-no">Rechazar</button>
+        <button type="button" class="si" id="sol-si">Aceptar</button>
+      </div>
+    </dialog>
+  </body>
+</html>

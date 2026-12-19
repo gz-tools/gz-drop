@@ -87,6 +87,32 @@ prueba no la refleja. Tampoco se ha medido todavía contra LocalSend.
 3. `gzdrop recibir` en uno y `gzdrop enviar IP:53318 …` en el otro, con los mismos datos.
 4. Repetir por cable y por Wi‑Fi, 3 veces cada uno, y anotar la mediana.
 
+## App (`src-tauri/` + `src/`)
+
+Tauri 2 con la misma estructura que GZ Downloader: interfaz en TypeScript sin framework (Vite,
+fuente Gabarito) y el motor enlazado como biblioteca.
+
+```powershell
+npm install
+npx tauri dev                       # desarrollo
+npx tauri build                     # instalador NSIS en Windows; .deb/.rpm/.AppImage en Linux
+```
+
+Ya hace:
+- Te anuncias con el nombre del equipo; se puede cambiar el alias, y si lo dejas vacío vuelve al
+  nombre del equipo. Se guarda en `ajustes.json`, en la carpeta de configuración de la app.
+- Detecta si eres ordenador, portátil (por la batería) o móvil, y enseña el icono que corresponde.
+- "Cerca de ti": los dispositivos aparecen y desaparecen solos; también se puede buscar uno por su IP.
+- Para enviar: arrastra archivos o carpetas, o elígelos; luego pulsa en el dispositivo. Se ve el
+  progreso, la velocidad y lo que falta, y se puede cancelar.
+- Al recibir: aviso con quién envía y la lista de archivos para aceptar o rechazar. Si la ventana
+  no está delante, sale una notificación del sistema. Lo recibido va a `Descargas\GZ Drop`, una
+  carpeta que se puede cambiar.
+
+Probado el 20-12-2026 contra el receptor de la línea de comandos: la app lo encuentra, y la recepción
+funciona (aviso, aceptar, progreso y 4 archivos, 300 MiB en total, que llegan completos). Falta
+probar el envío desde la app.
+
 ## Pendiente
 
 **Motor**
@@ -103,10 +129,9 @@ prueba no la refleja. Tampoco se ha medido todavía contra LocalSend.
   "Enviar con GZ Drop" en el menú contextual, actualización automática como GZ Downloader.
 - Android: app con Tauri 2, permisos de almacenamiento y recepción con la app en segundo plano
   (servicio en primer plano con notificación).
-- Funciones de LocalSend a incluir: alias editable por dispositivo (por defecto, su nombre real),
-  icono según tipo de dispositivo, favoritos, envío por IP, texto y portapapeles, compartir por
-  enlace al navegador, aceptar/rechazar con lista de archivos, recepción rápida, PIN opcional,
-  carpeta de destino, historial, iniciar con el sistema, tema claro/oscuro, español e inglés.
+- Funciones de LocalSend que faltan: favoritos, texto y portapapeles, compartir por enlace al
+  navegador, recepción rápida (aceptar sin preguntar), PIN opcional, historial, iniciar con el
+  sistema, selector de tema (ahora sigue al del sistema), inglés.
 
 ## Icono
 
