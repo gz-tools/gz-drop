@@ -1,0 +1,26 @@
+[package]
+name = "gzdrop-motor"
+version = "0.1.0"
+edition = "2021"
+description = "Motor de transferencia de GZ Drop: QUIC, varios carriles, bloques verificados y reanudación"
+
+[lib]
+name = "motor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gzdrop"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+blake3 = "1"
+clap = { version = "4", features = ["derive"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
+rand = { version = "0.8", features = ["small_rng"] }
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+walkdir = "2"
