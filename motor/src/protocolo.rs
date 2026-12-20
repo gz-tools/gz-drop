@@ -1,11 +1,17 @@
 use anyhow::{ensure, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const ALPN: &[u8] = b"gzdrop/0";
-pub const VERSION: u32 = 0;
-/// Tamaño de bloque: unidad de envío, verificación y reanudación.
+pub const ALPN: &[u8] = b"gzdrop/1";
+pub const VERSION: u32 = 1;
+/// TamaÃ±o de bloque: unidad de envÃ­o, verificaciÃ³n y reanudaciÃ³n.
 pub const TAM_BLOQUE: u64 = 1 << 20;
 pub const TAM_CABECERA: usize = 44;
+/// `bloque` de una cabecera de paquete: varios archivos pequeños enteros, uno tras otro.
+pub const PAQUETE: u32 = u32::MAX;
+/// Archivos de hasta este tamaño viajan en paquetes.
+pub const TAM_PEQUENO: u64 = 256 << 10;
+/// Archivos como máximo en un paquete.
+pub const MAX_EN_PAQUETE: usize = 256;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct EntradaManifiesto {
@@ -17,19 +23,25 @@ pub struct EntradaManifiesto {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Manifiesto {
     pub version: u32,
-    /// Identifica el envío; las conexiones extra se unen con él.
+    /// Identifica el envÃ­o; las conexiones extra se unen con Ã©l.
     pub sesion: u64,
     pub id_dispositivo: String,
-    /// Alias de quien envía.
+    /// Alias de quien envÃ­a.
     pub dispositivo: String,
     pub carriles: u32,
-    /// Conexiones QUIC en paralelo. Cada conexión se procesa en un núcleo,
-    /// así que repartir los carriles entre varias aprovecha más CPU.
+    /// Conexiones QUIC en paralelo. Cada conexiÃ³n se procesa en un nÃºcleo,
+    /// asÃ­ que repartir los carriles entre varias aprovecha mÃ¡s CPU.
     pub conexiones: u32,
     pub archivos: Vec<EntradaManifiesto>,
+    /// PIN que pide el receptor, si lo tiene puesto.
+    #[serde(default)]
+    pub pin: Option<String>,
+    /// Envío de un texto en vez de archivos.
+    #[serde(default)]
+    pub texto: Option<String>,
 }
 
-/// Primer mensaje de cada conexión: un envío nuevo o una conexión extra de un envío en curso.
+/// Primer mensaje de cada conexiÃ³n: un envÃ­o nuevo o una conexiÃ³n extra de un envÃ­o en curso.
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum Saludo {
@@ -43,17 +55,32 @@ pub struct Respuesta {
     pub motivo: Option<String>,
     /// Por archivo: el receptor ya lo tiene entero.
     pub completos: Vec<bool>,
-    /// Por archivo: índices de bloques ya recibidos y verificados (reanudación).
+    /// Por archivo: Ã­ndices de bloques ya recibidos y verificados (reanudaciÃ³n).
     pub hechos: Vec<Vec<u32>>,
+    /// Archivos que ya existen con el mismo nombre y tamaño: índice y hash BLAKE3 del que hay.
+    /// Quien envía compara con el suyo y contesta con una `Confirmacion`.
+    #[serde(default)]
+    pub existentes: Vec<(u32, String)>,
 }
 
-/// El receptor dijo que no (o no contestó a tiempo).
+/// Tras la `Respuesta`: de los `existentes`, cuáles son distintos. El receptor los guarda
+/// con otro nombre («foto (1).jpg») y quien envía los manda enteros.
+#[derive(Serialize, Deserialize, Debug, Default)]
+pub struct Confirmacion {
+    pub distintos: Vec<u32>,
+}
+
+/// Motivos de rechazo que entiende quien envía.
+pub const MOTIVO_RECHAZADO: &str = "rechazado";
+pub const MOTIVO_PIN: &str = "pin";
+
+/// El receptor dijo que no (o no contestÃ³ a tiempo).
 #[derive(Debug)]
 pub struct Rechazado(pub String);
 
 impl std::fmt::Display for Rechazado {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "el receptor rechazó el envío: {}", self.0)
+        write!(f, "el receptor rechazÃ³ el envÃ­o: {}", self.0)
     }
 }
 
@@ -65,7 +92,7 @@ pub struct Resumen {
     pub bytes_recibidos: u64,
 }
 
-/// Carriles que van por la conexión `j` (el carril `i` va por la conexión `i % conexiones`).
+/// Carriles que van por la conexiÃ³n `j` (el carril `i` va por la conexiÃ³n `i % conexiones`).
 pub fn carriles_en(carriles: u32, conexiones: u32, j: u32) -> u32 {
     (0..carriles).filter(|i| i % conexiones == j).count() as u32
 }

@@ -81,6 +81,25 @@ pub fn con_sufijo(p: &Path, sufijo: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// «foto.jpg» → «foto (1).jpg», «foto (2).jpg»… el primero que no exista.
+/// Un `.gzpart` de ese nombre no cuenta como ocupado: si coincide, se retoma.
+pub fn nombre_libre(p: &Path) -> PathBuf {
+    let padre = p.parent().unwrap_or(Path::new(""));
+    let base = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (1..)
+        .map(|n| padre.join(format!("{base} ({n}){ext}")))
+        .find(|c| !c.exists())
+        .expect("siempre hay un nombre libre")
+}
+
+/// Hash BLAKE3 de un archivo entero, en hexadecimal.
+pub fn hash_archivo(p: &Path) -> io::Result<String> {
+    let mut h = blake3::Hasher::new();
+    h.update_reader(File::open(p)?)?;
+    Ok(h.finalize().to_hex().to_string())
+}
+
 pub fn leer_en(f: &File, buf: &mut [u8], pos: u64) -> io::Result<()> {
     #[cfg(unix)]
     {

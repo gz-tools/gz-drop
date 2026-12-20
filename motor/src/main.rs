@@ -13,7 +13,7 @@ use motor::{
     descubrimiento::{nombre_equipo, Anuncio, Descubrimiento, TipoDispositivo},
     emisor::{self, FaseEnvio, OpcionesEnvio},
     protocolo::{self, Resumen},
-    receptor::{EventoRecepcion, Receptor},
+    receptor::{EventoRecepcion, Receptor, Veredicto},
     tls,
 };
 use rand::{rngs::SmallRng, Rng, RngCore, SeedableRng};
@@ -43,12 +43,21 @@ enum Orden {
     /// Envía archivos o carpetas a otro equipo (IP:puerto).
     Enviar {
         destino: String,
-        #[arg(required = true)]
+        #[arg(required_unless_present = "texto")]
         rutas: Vec<PathBuf>,
         #[arg(long, default_value_t = 8)]
         carriles: u32,
         #[arg(long, default_value_t = 4)]
         conexiones: u32,
+        /// PIN del receptor, si lo pide.
+        #[arg(long)]
+        pin: Option<String>,
+        /// Enviar un texto en vez de archivos.
+        #[arg(long)]
+        texto: Option<String>,
+        /// Huella que debe tener el receptor (la que imprime `recibir`).
+        #[arg(long)]
+        huella: Option<String>,
     },
     /// Crea datos de prueba: un archivo grande y muchos pequeños.
     Generar {
@@ -101,6 +110,9 @@ async fn main() -> Result<()> {
             rutas,
             carriles,
             conexiones,
+            pin,
+            texto,
+            huella,
         } => {
             let destino = destino
                 .to_socket_addrs()?
@@ -109,6 +121,9 @@ async fn main() -> Result<()> {
             let mut op = OpcionesEnvio::nuevas(destino, rutas, id_cli(), nombre_equipo());
             op.carriles = carriles;
             op.conexiones = conexiones;
+            op.pin = pin;
+            op.texto = texto;
+            op.huella = huella;
             op.progreso = Some(Arc::new(|f| {
                 if let FaseEnvio::Esperando = f {
                     println!("Esperando a que el otro equipo acepte…");
@@ -175,20 +190,17 @@ async fn recibir(carpeta: PathBuf, puerto: u16) -> Result<()> {
         r.direccion(),
         carpeta.display()
     );
-    println!("Huella del certificado: {}", &r.huella[..16]);
+    println!("Huella del certificado: {}", r.huella);
     let mut inicios = std::collections::HashMap::new();
     while let Some(ev) = eventos.recv().await {
         match ev {
             EventoRecepcion::Solicitud(s) => {
-                println!(
-                    "{} ({}) envía {} archivos, {}",
-                    s.de,
-                    s.ip,
-                    s.archivos.len(),
-                    mib(s.total)
-                );
+                match &s.texto {
+                    Some(t) => println!("{} ({}) envía un texto: {t}", s.de, s.ip),
+                    None => println!("{} ({}) envía {} archivos, {}", s.de, s.ip, s.archivos.len(), mib(s.total)),
+                }
                 inicios.insert(s.id, Instant::now());
-                let _ = s.responder.send(true);
+                let _ = s.responder.send(Veredicto::Aceptar);
             }
             EventoRecepcion::Terminado { id, resultado } => {
                 let t = inicios
@@ -292,7 +304,7 @@ impl ReceptorPrueba {
         while let Some(ev) = self.eventos.recv().await {
             match ev {
                 EventoRecepcion::Solicitud(s) => {
-                    let _ = s.responder.send(true);
+                    let _ = s.responder.send(Veredicto::Aceptar);
                 }
                 EventoRecepcion::Terminado { resultado, .. } => {
                     return resultado.map_err(anyhow::Error::msg)
@@ -315,6 +327,7 @@ async fn envio_local(
     ruta: &Path,
     (carriles, conexiones): (u32, u32),
     cortar_tras: Option<u64>,
+    paquetes: bool,
 ) -> (Result<emisor::InformeEnvio>, Result<Resumen>) {
     let destino = SocketAddr::from(([127, 0, 0, 1], rp.receptor.direccion().port()));
     let mut op =
@@ -322,6 +335,7 @@ async fn envio_local(
     op.carriles = carriles;
     op.conexiones = conexiones;
     op.cortar_tras = cortar_tras;
+    op.paquetes = paquetes;
     tokio::join!(emisor::enviar(op), rp.fin())
 }
 
@@ -337,9 +351,10 @@ async fn bench(
 
     println!("\nEscenario          carr×con   tiempo     velocidad      archivos/s");
     println!("────────────────────────────────────────────────────────────────────");
-    for (nombre, ruta) in [
-        ("1 archivo grande", datos.join("grande.bin")),
-        ("muchos pequeños", datos.join("pequenos")),
+    for (nombre, ruta, paquetes) in [
+        ("1 archivo grande", datos.join("grande.bin"), true),
+        ("pequeños sueltos", datos.join("pequenos"), false),
+        ("pequeños paquetes", datos.join("pequenos"), true),
     ] {
         let (n_origen, bytes_origen) = if ruta.is_file() {
             (1, fs::metadata(&ruta)?.len())
@@ -350,7 +365,7 @@ async fn bench(
             let _ = fs::remove_dir_all(&destino);
             fs::create_dir_all(&destino)?;
             let mut rp = ReceptorPrueba::nuevo(&destino)?;
-            let (e, r) = envio_local(&mut rp, &ruta, c, None).await;
+            let (e, r) = envio_local(&mut rp, &ruta, c, None, paquetes).await;
             let inf = e?;
             r?;
             let (n, b) = contar(&destino);
@@ -377,18 +392,56 @@ async fn bench(
     let _ = fs::remove_dir_all(&destino);
     fs::create_dir_all(&destino)?;
     let mut rp = ReceptorPrueba::nuevo(&destino)?;
-    let (e, r) = envio_local(&mut rp, &grande, c, Some(tam / 2)).await;
+    let (e, r) = envio_local(&mut rp, &grande, c, Some(tam / 2), true).await;
     ensure!(
         e.is_err() && r.is_err(),
         "el corte de prueba no interrumpió el envío"
     );
-    let (e, r) = envio_local(&mut rp, &grande, c, None).await;
+    let (e, r) = envio_local(&mut rp, &grande, c, None, true).await;
     let inf = e?;
     r?;
     let ok = hash_archivo(&grande)? == hash_archivo(&destino.join("grande.bin"))?;
     println!("\nReanudación: corte al 50 %, segundo envío mandó {} de {} ({} bloques reaprovechados) en {:.2} s. Archivo final idéntico: {}",
         mib(inf.bytes_enviados), mib(tam), inf.bloques_saltados, inf.duracion.as_secs_f64(), if ok { "sí" } else { "NO" });
     ensure!(ok, "el archivo reanudado no coincide con el original");
+
+    // Repetidos: volver a enviar lo mismo no manda nada; si uno cambia, llega con otro nombre.
+    let pequenos_dir = datos.join("pequenos");
+    let _ = fs::remove_dir_all(&destino);
+    fs::create_dir_all(&destino)?;
+    let mut rp = ReceptorPrueba::nuevo(&destino)?;
+    let (e, r) = envio_local(&mut rp, &pequenos_dir, c, None, true).await;
+    e?;
+    r?;
+    let (e, r) = envio_local(&mut rp, &pequenos_dir, c, None, true).await;
+    let repetido = e?;
+    r?;
+    ensure!(repetido.bytes_enviados == 0, "el reenvío mandó {} bytes", repetido.bytes_enviados);
+    let cambiado = destino.join("pequenos/carpeta_00/archivo_00000.bin");
+    let mut bytes = fs::read(&cambiado)?;
+    bytes[0] ^= 0xff;
+    fs::write(&cambiado, &bytes)?;
+    let (e, r) = envio_local(&mut rp, &pequenos_dir, c, None, true).await;
+    let tercero = e?;
+    r?;
+    let copia = destino.join("pequenos/carpeta_00/archivo_00000 (1).bin");
+    ensure!(
+        copia.exists() && fs::read(&cambiado)? == bytes && tercero.bytes_enviados == fs::metadata(&copia)?.len(),
+        "el archivo distinto no se guardó aparte"
+    );
+    println!("Repetidos: el reenvío no mandó nada; el archivo cambiado llegó como «archivo_00000 (1).bin» sin tocar el otro.");
+
+    // Huella fijada: con una huella que no es la del receptor no se conecta.
+    let mut op = OpcionesEnvio::nuevas(
+        SocketAddr::from(([127, 0, 0, 1], rp.receptor.direccion().port())),
+        vec![cambiado.clone()],
+        id_cli(),
+        nombre_equipo(),
+    );
+    op.huella = Some("0".repeat(64));
+    ensure!(emisor::enviar(op).await.is_err(), "se envió a un receptor con otra huella");
+    println!("Huella: con una huella incorrecta la conexión se rechaza.");
+    drop(rp);
 
     let _ = fs::remove_dir_all(&destino);
     println!(

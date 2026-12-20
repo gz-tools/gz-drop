@@ -16,7 +16,7 @@ use tokio::task::JoinSet;
 use crate::{
     disco::{self, ArchivoLocal},
     protocolo::*,
-    tls,
+    tls::{self, Identidad},
 };
 
 pub struct OpcionesEnvio {
@@ -31,6 +31,15 @@ pub struct OpcionesEnvio {
     pub progreso: Option<Arc<dyn Fn(FaseEnvio) + Send + Sync>>,
     /// Solo para pruebas: corta la conexión tras enviar estos bytes.
     pub cortar_tras: Option<u64>,
+    /// Huella anunciada por el receptor. Si su certificado no coincide, no se envía nada.
+    pub huella: Option<String>,
+    /// Certificado propio, para que el receptor sepa quién envía (favoritos).
+    pub identidad: Option<Identidad>,
+    pub pin: Option<String>,
+    /// Enviar este texto en vez de archivos (`rutas` se ignora).
+    pub texto: Option<String>,
+    /// Agrupar archivos pequeños en paquetes (solo se desactiva para comparar).
+    pub paquetes: bool,
 }
 
 impl OpcionesEnvio {
@@ -49,6 +58,11 @@ impl OpcionesEnvio {
             dispositivo,
             progreso: None,
             cortar_tras: None,
+            huella: None,
+            identidad: None,
+            pin: None,
+            texto: None,
+            paquetes: true,
         }
     }
 }
@@ -78,6 +92,30 @@ struct Bloque {
     datos: Vec<u8>,
 }
 
+/// Una unidad de la cola: un bloque de un archivo, o varios archivos pequeños enteros.
+#[derive(Clone, Copy)]
+enum Trabajo {
+    Bloque(u32, u32),
+    Paquete(u32, u32),
+}
+
+fn leer_paquete(lista: &[ArchivoLocal], desde: u32, n: u32) -> Result<Bloque> {
+    let archivos = &lista[desde as usize..(desde + n) as usize];
+    let mut datos = Vec::with_capacity(archivos.iter().map(|a| a.tamano as usize).sum());
+    for a in archivos {
+        let antes = datos.len();
+        File::open(&a.ruta)
+            .and_then(|mut f| std::io::Read::read_to_end(&mut f, &mut datos))
+            .with_context(|| format!("no se puede leer {}", a.ruta.display()))?;
+        anyhow::ensure!(datos.len() - antes == a.tamano as usize, "{} cambió mientras se enviaba", a.ruta.display());
+    }
+    let hash = *blake3::hash(&datos).as_bytes();
+    Ok(Bloque {
+        cabecera: Cabecera { archivo: desde, bloque: PAQUETE, largo: datos.len() as u32, hash },
+        datos,
+    })
+}
+
 fn leer_bloque(a: &ArchivoLocal, archivo: u32, bloque: u32) -> Result<Bloque> {
     let largo = largo_bloque(a.tamano, bloque) as usize;
     let mut datos = vec![0u8; largo];
@@ -101,7 +139,7 @@ fn leer_bloque(a: &ArchivoLocal, archivo: u32, bloque: u32) -> Result<Bloque> {
 pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
     let carriles = op.carriles.clamp(1, 64);
     let conexiones = op.conexiones.clamp(1, carriles);
-    let lista = Arc::new(disco::recorrer(&op.rutas)?);
+    let lista = Arc::new(if op.texto.is_some() { Vec::new() } else { disco::recorrer(&op.rutas)? });
     let bytes_total = lista.iter().map(|a| a.tamano).sum();
 
     let local: SocketAddr = if op.destino.is_ipv6() {
@@ -110,7 +148,7 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
         "0.0.0.0:0".parse()?
     };
     let mut endpoint = quinn::Endpoint::client(local)?;
-    endpoint.set_default_client_config(tls::config_cliente()?);
+    endpoint.set_default_client_config(tls::config_cliente(op.huella.clone(), op.identidad.as_ref())?);
 
     let inicio = Instant::now();
     let conn = endpoint
@@ -134,6 +172,8 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
                 tamano: a.tamano,
             })
             .collect(),
+        pin: op.pin.clone(),
+        texto: op.texto.clone(),
     };
     enviar_json(&mut ctl_tx, &Saludo::Manifiesto(manifiesto)).await?;
     let avisar = |f: FaseEnvio| {
@@ -149,26 +189,94 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
         return Err(Rechazado(resp.motivo.unwrap_or_default()).into());
     }
 
+    // Un texto termina aquí.
+    if op.texto.is_some() {
+        let resumen: Resumen = recibir_json(&mut ctl_rx).await.context("el receptor no confirmó el texto")?;
+        conn.close(0u32.into(), b"fin");
+        endpoint.wait_idle().await;
+        return Ok(InformeEnvio {
+            archivos: 0,
+            bytes_total: 0,
+            bytes_enviados: 0,
+            bloques_saltados: 0,
+            duracion: inicio.elapsed(),
+            resumen,
+        });
+    }
+    anyhow::ensure!(
+        resp.completos.len() == lista.len() && resp.hechos.len() == lista.len(),
+        "respuesta del receptor no válida"
+    );
+
+    // Archivos que ya están allí con el mismo tamaño: comparar el hash.
+    let mut completos = resp.completos.clone();
+    let mut distintos = Vec::new();
+    if !resp.existentes.is_empty() {
+        let (lista2, existentes) = (lista.clone(), resp.existentes.clone());
+        distintos = tokio::task::spawn_blocking(move || -> Result<Vec<u32>> {
+            let mut d = Vec::new();
+            for (i, hash) in existentes {
+                let a = lista2.get(i as usize).context("respuesta del receptor no válida")?;
+                if disco::hash_archivo(&a.ruta)? != hash {
+                    d.push(i);
+                }
+            }
+            Ok(d)
+        })
+        .await??;
+        for &i in &distintos {
+            completos[i as usize] = false;
+        }
+    }
+    enviar_json(&mut ctl_tx, &Confirmacion { distintos: distintos.clone() }).await?;
+    let distintos: HashSet<u32> = distintos.into_iter().collect();
+
     // Cola de trabajo: solo los bloques que al receptor le faltan.
     let mut cola = VecDeque::new();
     let mut bloques_saltados = 0u64;
     let mut por_enviar = 0u64;
+    // Paquete en curso: (primer archivo, cuántos, bytes).
+    let mut paquete: Option<(u32, u32, u64)> = None;
+    let cerrar = |p: &mut Option<(u32, u32, u64)>, cola: &mut VecDeque<Trabajo>| {
+        if let Some((d, n, _)) = p.take() {
+            cola.push_back(if n == 1 { Trabajo::Bloque(d, 0) } else { Trabajo::Paquete(d, n) });
+        }
+    };
     for (i, a) in lista.iter().enumerate() {
         let n = bloques_de(a.tamano);
-        if resp.completos[i] {
+        if completos[i] {
             bloques_saltados += n as u64;
+            cerrar(&mut paquete, &mut cola);
             continue;
         }
-        let hechos: HashSet<u32> = resp.hechos[i].iter().copied().collect();
+        // Pequeño: va en un paquete con los siguientes (un archivo de un bloque no tiene medias tintas).
+        if op.paquetes && a.tamano > 0 && a.tamano <= TAM_PEQUENO {
+            let cabe = paquete.is_some_and(|(_, k, b)| b + a.tamano <= TAM_BLOQUE && (k as usize) < MAX_EN_PAQUETE);
+            if !cabe {
+                cerrar(&mut paquete, &mut cola);
+            }
+            let p = paquete.get_or_insert((i as u32, 0, 0));
+            p.1 += 1;
+            p.2 += a.tamano;
+            por_enviar += a.tamano;
+            continue;
+        }
+        cerrar(&mut paquete, &mut cola);
+        let hechos: HashSet<u32> = if distintos.contains(&(i as u32)) {
+            HashSet::new()
+        } else {
+            resp.hechos[i].iter().copied().collect()
+        };
         for b in 0..n {
             if hechos.contains(&b) {
                 bloques_saltados += 1;
             } else {
-                cola.push_back((i as u32, b));
+                cola.push_back(Trabajo::Bloque(i as u32, b));
                 por_enviar += largo_bloque(a.tamano, b);
             }
         }
     }
+    cerrar(&mut paquete, &mut cola);
     let cola = Arc::new(Mutex::new(cola));
 
     // Conexiones extra para repartir la carga entre núcleos; se unen al envío con su sesión.
@@ -196,11 +304,13 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
         lectores.spawn(async move {
             loop {
                 let siguiente = cola.lock().unwrap().pop_front();
-                let Some((a, b)) = siguiente else { break };
+                let Some(t) = siguiente else { break };
                 let lista = lista.clone();
-                let bloque =
-                    tokio::task::spawn_blocking(move || leer_bloque(&lista[a as usize], a, b))
-                        .await??;
+                let bloque = tokio::task::spawn_blocking(move || match t {
+                    Trabajo::Bloque(a, b) => leer_bloque(&lista[a as usize], a, b),
+                    Trabajo::Paquete(d, n) => leer_paquete(&lista, d, n),
+                })
+                .await??;
                 if tx.send(bloque).await.is_err() {
                     break;
                 }
