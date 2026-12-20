@@ -1,11 +1,14 @@
 //! App de escritorio y Android de GZ Drop sobre el motor (`motor/`).
 //!
-//! El motor hace la red; aquí se guardan los ajustes, se traducen sus eventos
-//! para la interfaz y se exponen las órdenes que usa `src/main.ts`.
+//! El motor hace la red; aquí se guardan los ajustes y el historial, se traducen sus
+//! eventos para la interfaz y se exponen las órdenes que usa `src/main.ts`.
+
+mod datos;
+mod enlace;
+mod localsend;
 
 use std::{
     collections::HashMap,
-    fs,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
@@ -14,16 +17,18 @@ use std::{
     },
 };
 
+use datos::{Ajustes, EntradaHistorial, Favorito, ModoRecepcion};
 use motor::{
     descubrimiento::{nombre_equipo, Anuncio, Descubrimiento, DispositivoCercano, TipoDispositivo},
     disco,
     emisor::{self, FaseEnvio, OpcionesEnvio},
-    protocolo::{Rechazado, VERSION},
-    receptor::{EventoRecepcion, Receptor},
-    tls,
+    protocolo::{EntradaManifiesto, Rechazado, MOTIVO_PIN, VERSION},
+    receptor::{EventoRecepcion, Receptor, Veredicto},
+    tls::{self, Identidad},
 };
 use serde::{Deserialize, Serialize};
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager, State};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -31,33 +36,94 @@ use tokio::sync::oneshot;
 
 const PUERTO: u16 = 53318;
 
-#[derive(Serialize, Deserialize, Clone)]
-struct Ajustes {
-    id: String,
-    alias: String,
-    carpeta: PathBuf,
+/// Un envío o recepción en curso, para apuntarlo en el historial al terminar.
+struct EnCurso {
+    sentido: &'static str,
+    dispositivo: String,
+    archivos: usize,
+    bytes: u64,
+    nombres: Vec<String>,
 }
 
 struct Estado {
     ajustes: Mutex<Ajustes>,
     ruta_ajustes: PathBuf,
+    ruta_historial: PathBuf,
+    historial: Mutex<Vec<EntradaHistorial>>,
     tipo: TipoDispositivo,
+    identidad: Identidad,
     desc: Arc<Descubrimiento>,
     receptor: Arc<Receptor>,
-    solicitudes: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
+    localsend: Mutex<Option<Arc<localsend::LocalSend>>>,
+    solicitudes: Mutex<HashMap<String, oneshot::Sender<Veredicto>>>,
     envios: Mutex<HashMap<u64, JoinHandle<()>>>,
+    en_curso: Mutex<HashMap<String, EnCurso>>,
     siguiente: AtomicU64,
+    enlace: tokio::sync::Mutex<Option<enlace::Enlace>>,
+    /// Rutas con las que se abrió la app («Enviar con GZ Drop»), hasta que la interfaz las pida.
+    iniciales: Mutex<Vec<String>>,
 }
 
 impl Estado {
+    fn ajustes(&self) -> Ajustes {
+        self.ajustes.lock().unwrap().clone()
+    }
+
     fn guardar(&self) {
-        let a = self.ajustes.lock().unwrap().clone();
-        if let Some(p) = self.ruta_ajustes.parent() {
-            let _ = fs::create_dir_all(p);
+        datos::escribir(&self.ruta_ajustes, &self.ajustes());
+    }
+
+    fn localsend(&self) -> Option<Arc<localsend::LocalSend>> {
+        self.localsend.lock().unwrap().clone()
+    }
+
+    fn apuntar(&self, clave: &str, estado: &str, carpeta: Option<String>, texto: Option<String>) {
+        let Some(c) = self.en_curso.lock().unwrap().remove(clave) else { return };
+        let e = EntradaHistorial {
+            fecha: datos::ahora(),
+            sentido: c.sentido.into(),
+            dispositivo: c.dispositivo,
+            archivos: c.archivos,
+            bytes: c.bytes,
+            estado: estado.into(),
+            nombres: c.nombres,
+            carpeta,
+            texto,
+        };
+        let mut h = self.historial.lock().unwrap();
+        h.insert(0, e);
+        h.truncate(datos::MAX_HISTORIAL);
+        datos::escribir(&self.ruta_historial, &*h);
+    }
+
+    /// Dispositivos de las dos redes (GZ Drop y LocalSend), favoritos primero.
+    fn dispositivos(&self) -> Vec<DispositivoUi> {
+        let a = self.ajustes();
+        let mut lista: Vec<DispositivoUi> = self.desc.dispositivos().into_iter().map(|d| DispositivoUi::de_gz(d, &a)).collect();
+        if let Some(ls) = self.localsend() {
+            for d in ls.dispositivos() {
+                // Si también tiene GZ Drop, mejor por GZ Drop.
+                if lista.iter().any(|x| x.ip == d.ip.to_string()) {
+                    continue;
+                }
+                lista.push(DispositivoUi {
+                    favorito: a.es_favorito(Some(&d.huella)),
+                    id: d.id(),
+                    alias: d.alias,
+                    tipo: d.tipo,
+                    ip: d.ip.to_string(),
+                    puerto: d.puerto,
+                    huella: d.huella,
+                    protocolo: "localsend",
+                });
+            }
         }
-        if let Ok(d) = serde_json::to_vec_pretty(&a) {
-            let _ = fs::write(&self.ruta_ajustes, d);
-        }
+        lista.sort_by(|x, y| y.favorito.cmp(&x.favorito).then_with(|| x.alias.to_lowercase().cmp(&y.alias.to_lowercase())));
+        lista
+    }
+
+    fn avisar_dispositivos(&self, app: &AppHandle) {
+        let _ = app.emit("dispositivos", self.dispositivos());
     }
 }
 
@@ -65,26 +131,47 @@ type Est<'a> = State<'a, Arc<Estado>>;
 
 // ---------- Lo que ve la interfaz ----------
 
-#[derive(Serialize)]
-struct Yo {
+#[derive(Serialize, Clone)]
+struct DispositivoUi {
     id: String,
     alias: String,
     tipo: TipoDispositivo,
-    equipo: String,
+    ip: String,
+    puerto: u16,
+    huella: String,
+    /// "gzdrop" o "localsend".
+    protocolo: &'static str,
+    favorito: bool,
+}
+
+impl DispositivoUi {
+    fn de_gz(d: DispositivoCercano, a: &Ajustes) -> Self {
+        Self {
+            favorito: a.es_favorito(Some(&d.huella)),
+            id: d.id,
+            alias: d.alias,
+            tipo: d.tipo,
+            ip: d.ip.to_string(),
+            puerto: d.puerto,
+            huella: d.huella,
+            protocolo: "gzdrop",
+        }
+    }
 }
 
 #[derive(Serialize)]
 struct Inicio {
-    yo: Yo,
-    carpeta: String,
-    dispositivos: Vec<DispositivoCercano>,
-    puerto: u16,
+    tipo: TipoDispositivo,
+    equipo: String,
+    ajustes: Ajustes,
+    dispositivos: Vec<DispositivoUi>,
+    escritorio: bool,
+    version: String,
 }
 
 #[derive(Serialize, Clone)]
 struct EventoEnvio {
     id: u64,
-    destino: String,
     fase: &'static str,
     bytes: u64,
     total: u64,
@@ -93,7 +180,7 @@ struct EventoEnvio {
 
 #[derive(Serialize, Clone)]
 struct EventoRecibo {
-    id: u64,
+    id: String,
     fase: &'static str,
     bytes: u64,
     total: u64,
@@ -108,13 +195,23 @@ struct ArchivoUi {
 
 #[derive(Serialize, Clone)]
 struct SolicitudUi {
-    id: u64,
+    id: String,
     de: String,
     ip: String,
     n: usize,
     total: u64,
+    favorito: bool,
+    /// Ya aceptada sin preguntar (recepción rápida): solo se avisa.
+    aceptada: bool,
     /// Los primeros, para enseñarlos en el aviso.
     archivos: Vec<ArchivoUi>,
+}
+
+#[derive(Serialize, Clone)]
+struct TextoUi {
+    de: String,
+    texto: String,
+    copiado: bool,
 }
 
 #[derive(Serialize)]
@@ -124,6 +221,12 @@ struct Medida {
     carpeta: bool,
     archivos: usize,
     tamano: u64,
+}
+
+#[derive(Serialize)]
+struct EnlaceUi {
+    url: String,
+    qr: String,
 }
 
 // ---------- Equipo ----------
@@ -142,52 +245,98 @@ fn tipo_equipo() -> TipoDispositivo {
 fn tiene_bateria() -> bool {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
-    // 128 = sin batería, 255 = desconocido.
     let ok = unsafe { GetSystemPowerStatus(&mut s) } != 0;
+    // 128 = sin batería, 255 = desconocido.
     ok && s.BatteryFlag != 128 && s.BatteryFlag != 255
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_os = "android")))]
 fn tiene_bateria() -> bool {
-    fs::read_dir("/sys/class/power_supply")
+    std::fs::read_dir("/sys/class/power_supply")
         .map(|d| d.filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("BAT")))
         .unwrap_or(false)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, all(target_os = "linux", not(target_os = "android")))))]
 fn tiene_bateria() -> bool {
     false
 }
 
-fn ajustes_iniciales(app: &AppHandle, ruta: &PathBuf) -> Ajustes {
-    let guardados: Option<Ajustes> = fs::read(ruta).ok().and_then(|d| serde_json::from_slice(&d).ok());
-    let mut a = guardados.unwrap_or_else(|| Ajustes {
-        id: format!("{:016x}", rand::random::<u64>()),
-        alias: nombre_equipo(),
-        carpeta: app
-            .path()
-            .download_dir()
-            .or_else(|_| app.path().home_dir())
-            .unwrap_or_default()
-            .join("GZ Drop"),
-    });
+/// Nombre del equipo; en Android, el modelo del teléfono.
+fn nombre_dispositivo() -> String {
+    #[cfg(target_os = "android")]
+    {
+        let prop = |k: &str| {
+            std::process::Command::new("getprop")
+                .arg(k)
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        if let Some(m) = prop("ro.product.model") {
+            return m;
+        }
+    }
+    nombre_equipo()
+}
+
+fn ajustes_iniciales(app: &AppHandle, ruta: &std::path::Path) -> Ajustes {
+    let mut a: Ajustes = datos::leer(ruta).unwrap_or_default();
+    if a.id.is_empty() {
+        a.id = format!("{:016x}", rand::random::<u64>());
+    }
     if a.alias.trim().is_empty() {
-        a.alias = nombre_equipo();
+        a.alias = nombre_dispositivo();
+    }
+    if a.carpeta.as_os_str().is_empty() {
+        a.carpeta = app.path().download_dir().or_else(|_| app.path().home_dir()).unwrap_or_default().join("GZ Drop");
     }
     a
+}
+
+fn mostrar_ventana(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn ventana_delante(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .map(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+        .unwrap_or(false)
+}
+
+fn notificar(app: &AppHandle, titulo: &str, cuerpo: &str) {
+    if !ventana_delante(app) {
+        let _ = app.notification().builder().title(titulo).body(cuerpo).show();
+    }
+}
+
+/// Rutas que existen entre los argumentos (las que pasa «Enviar con GZ Drop»).
+fn rutas_de_argumentos(args: &[String]) -> Vec<String> {
+    args.iter().skip(1).filter(|a| !a.starts_with("--") && std::path::Path::new(a).exists()).cloned().collect()
 }
 
 // ---------- Órdenes ----------
 
 #[tauri::command]
-fn inicio(st: Est) -> Inicio {
-    let a = st.ajustes.lock().unwrap().clone();
+fn inicio(app: AppHandle, st: Est) -> Inicio {
     Inicio {
-        yo: Yo { id: a.id, alias: a.alias, tipo: st.tipo, equipo: nombre_equipo() },
-        carpeta: a.carpeta.to_string_lossy().into_owned(),
-        dispositivos: st.desc.dispositivos(),
-        puerto: st.receptor.direccion().port(),
+        tipo: st.tipo,
+        equipo: nombre_dispositivo(),
+        ajustes: st.ajustes(),
+        dispositivos: st.dispositivos(),
+        escritorio: cfg!(desktop),
+        version: app.package_info().version.to_string(),
     }
+}
+
+#[tauri::command]
+fn rutas_iniciales(st: Est) -> Vec<String> {
+    std::mem::take(&mut *st.iniciales.lock().unwrap())
 }
 
 /// Cambia el alias. Vacío vuelve al nombre del equipo.
@@ -195,18 +344,111 @@ fn inicio(st: Est) -> Inicio {
 async fn cambiar_alias(st: Est<'_>, alias: String) -> Result<String, String> {
     let mut alias: String = alias.trim().chars().take(40).collect();
     if alias.is_empty() {
-        alias = nombre_equipo();
+        alias = nombre_dispositivo();
     }
     st.ajustes.lock().unwrap().alias = alias.clone();
     st.guardar();
     let nuevo = alias.clone();
     st.desc.actualizar(move |a| a.alias = nuevo).await;
+    if let Some(ls) = st.localsend() {
+        ls.cambiar_alias(&alias);
+    }
     Ok(alias)
+}
+
+#[derive(Deserialize)]
+struct CambioAjustes {
+    tema: Option<String>,
+    idioma: Option<String>,
+    recepcion: Option<ModoRecepcion>,
+    pin: Option<String>,
+    bandeja: Option<bool>,
+    copiar_textos: Option<bool>,
+    localsend: Option<bool>,
+}
+
+#[tauri::command]
+fn cambiar_ajustes(app: AppHandle, st: Est, cambio: CambioAjustes) -> Ajustes {
+    {
+        let mut a = st.ajustes.lock().unwrap();
+        if let Some(v) = cambio.tema.filter(|v| ["sistema", "claro", "oscuro"].contains(&v.as_str())) {
+            a.tema = v;
+        }
+        if let Some(v) = cambio.idioma.filter(|v| ["auto", "es", "en"].contains(&v.as_str())) {
+            a.idioma = v;
+        }
+        if let Some(v) = cambio.recepcion {
+            a.recepcion = v;
+        }
+        if let Some(v) = cambio.pin {
+            a.pin = v.trim().chars().take(32).collect();
+        }
+        if let Some(v) = cambio.bandeja {
+            a.bandeja = v;
+        }
+        if let Some(v) = cambio.copiar_textos {
+            a.copiar_textos = v;
+        }
+        if let Some(v) = cambio.localsend {
+            a.localsend = v;
+        }
+    }
+    st.guardar();
+    if let Some(ls) = st.localsend() {
+        ls.activar(st.ajustes().localsend);
+    }
+    #[cfg(desktop)]
+    bandeja::traducir(&app, st.ajustes().ingles());
+    st.avisar_dispositivos(&app);
+    st.ajustes()
+}
+
+#[tauri::command]
+fn favorito(app: AppHandle, st: Est, id: String, si: bool) -> Result<(), String> {
+    let d = st.dispositivos().into_iter().find(|d| d.id == id).ok_or("Ese dispositivo ya no está en la red")?;
+    {
+        let mut a = st.ajustes.lock().unwrap();
+        a.favoritos.retain(|f| !f.huella.eq_ignore_ascii_case(&d.huella));
+        if si {
+            a.favoritos.push(Favorito { id: d.id, alias: d.alias, huella: d.huella });
+        }
+    }
+    st.guardar();
+    st.avisar_dispositivos(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn quitar_favorito(app: AppHandle, st: Est, huella: String) -> Ajustes {
+    st.ajustes.lock().unwrap().favoritos.retain(|f| f.huella != huella);
+    st.guardar();
+    st.avisar_dispositivos(&app);
+    st.ajustes()
+}
+
+#[tauri::command]
+async fn iniciar_con_sistema(app: AppHandle, si: Option<bool>) -> Result<bool, String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        let m = app.autolaunch();
+        match si {
+            Some(true) => m.enable().map_err(|e| e.to_string())?,
+            Some(false) => m.disable().map_err(|e| e.to_string())?,
+            None => {}
+        }
+        m.is_enabled().map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, si);
+        Ok(false)
+    }
 }
 
 #[tauri::command]
 async fn elegir_destino(app: AppHandle, st: Est<'_>) -> Result<Option<String>, String> {
-    let Some(p) = app.dialog().file().set_title("Dónde guardar lo que recibas").blocking_pick_folder() else {
+    let Some(p) = app.dialog().file().blocking_pick_folder() else {
         return Ok(None);
     };
     let p = p.into_path().map_err(|e| e.to_string())?;
@@ -217,9 +459,11 @@ async fn elegir_destino(app: AppHandle, st: Est<'_>) -> Result<Option<String>, S
 }
 
 #[tauri::command]
-fn abrir_destino(app: AppHandle, st: Est) -> Result<(), String> {
-    let p = st.ajustes.lock().unwrap().carpeta.clone();
-    fs::create_dir_all(&p).map_err(|e| e.to_string())?;
+fn abrir(app: AppHandle, st: Est, ruta: Option<String>) -> Result<(), String> {
+    let p = ruta.map(PathBuf::from).unwrap_or_else(|| st.ajustes().carpeta);
+    if !p.exists() {
+        std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
+    }
     app.opener().open_path(p.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
 
@@ -227,7 +471,6 @@ fn abrir_destino(app: AppHandle, st: Est) -> Result<(), String> {
 async fn elegir_archivos(app: AppHandle) -> Vec<String> {
     app.dialog()
         .file()
-        .set_title("Qué enviar")
         .blocking_pick_files()
         .unwrap_or_default()
         .into_iter()
@@ -238,7 +481,7 @@ async fn elegir_archivos(app: AppHandle) -> Vec<String> {
 
 #[tauri::command]
 async fn elegir_carpeta(app: AppHandle) -> Option<String> {
-    let p = app.dialog().file().set_title("Carpeta que enviar").blocking_pick_folder()?;
+    let p = app.dialog().file().blocking_pick_folder()?;
     p.into_path().ok().map(|p| p.to_string_lossy().into_owned())
 }
 
@@ -266,61 +509,127 @@ async fn medir(rutas: Vec<String>) -> Vec<Medida> {
 }
 
 #[tauri::command]
-fn enviar(app: AppHandle, st: Est, dispositivo: String, rutas: Vec<String>) -> Result<u64, String> {
-    let d = st
-        .desc
-        .dispositivos()
-        .into_iter()
-        .find(|x| x.id == dispositivo)
-        .ok_or("Ese dispositivo ya no está en la red")?;
-    if rutas.is_empty() {
+async fn enviar(
+    app: AppHandle,
+    st: Est<'_>,
+    dispositivo: String,
+    rutas: Vec<String>,
+    texto: Option<String>,
+    pin: Option<String>,
+) -> Result<u64, String> {
+    let d = st.dispositivos().into_iter().find(|x| x.id == dispositivo).ok_or("Ese dispositivo ya no está en la red")?;
+    if rutas.is_empty() && texto.is_none() {
         return Err("No hay nada que enviar".into());
     }
     let id = st.siguiente.fetch_add(1, Ordering::Relaxed);
-    let a = st.ajustes.lock().unwrap().clone();
-    let destino_alias = d.alias.clone();
+    let a = st.ajustes();
+    let rutas: Vec<PathBuf> = rutas.into_iter().map(PathBuf::from).collect();
+
+    // Para el historial.
+    let (archivos, bytes, nombres) = if texto.is_some() {
+        (0, 0, vec![])
+    } else {
+        let r2 = rutas.clone();
+        let lista = tauri::async_runtime::spawn_blocking(move || disco::recorrer(&r2).unwrap_or_default())
+            .await
+            .unwrap_or_default();
+        (lista.len(), lista.iter().map(|x| x.tamano).sum(), lista.iter().take(5).map(|x| x.relativa.clone()).collect())
+    };
+    let clave = format!("s{id}");
+    st.en_curso
+        .lock()
+        .unwrap()
+        .insert(clave.clone(), EnCurso { sentido: "sale", dispositivo: d.alias.clone(), archivos, bytes, nombres });
 
     let emitir = {
-        let (app, destino) = (app.clone(), destino_alias.clone());
+        let app = app.clone();
         move |fase: &'static str, bytes: u64, total: u64, mensaje: Option<String>| {
-            let _ = app.emit("envio", EventoEnvio { id, destino: destino.clone(), fase, bytes, total, mensaje });
+            let _ = app.emit("envio", EventoEnvio { id, fase, bytes, total, mensaje });
         }
     };
-
-    let mut op = OpcionesEnvio::nuevas(d.direccion(), rutas.into_iter().map(PathBuf::from).collect(), a.id, a.alias);
-    let e = emitir.clone();
-    op.progreso = Some(Arc::new(move |f| match f {
-        FaseEnvio::Esperando => e("esperando", 0, 0, None),
-        FaseEnvio::Enviando { bytes, total } => e("enviando", bytes, total, None),
-    }));
-
     emitir("conectando", 0, 0, None);
     let estado = st.inner().clone();
-    let mut envios = st.envios.lock().unwrap();
-    let tarea = tauri::async_runtime::spawn(async move {
-        match emisor::enviar(op).await {
-            Ok(inf) => emitir("hecho", inf.bytes_enviados, inf.bytes_enviados, None),
-            Err(err) if err.is::<Rechazado>() => emitir("rechazado", 0, 0, None),
-            Err(err) => emitir("error", 0, 0, Some(format!("{err:#}"))),
-        }
-        estado.envios.lock().unwrap().remove(&id);
-    });
-    envios.insert(id, tarea);
+    let texto_h = texto.clone();
+
+    let tarea = if d.protocolo == "localsend" {
+        let ls = st.localsend().ok_or("LocalSend está desactivado")?;
+        let e = emitir.clone();
+        tauri::async_runtime::spawn(async move {
+            let progreso = move |b: u64, t: u64| e(if t == 0 { "esperando" } else { "enviando" }, b, t, None);
+            let r = ls.enviar(&d.id, rutas, texto, pin, &a.alias, progreso).await;
+            fin_envio(&estado, &clave, &emitir, r, texto_h);
+            estado.envios.lock().unwrap().remove(&id);
+        })
+    } else {
+        let ip: IpAddr = d.ip.parse().map_err(|_| "IP no válida")?;
+        let mut op = OpcionesEnvio::nuevas(SocketAddr::new(ip, d.puerto), rutas, a.id, a.alias);
+        op.huella = Some(d.huella.clone());
+        op.identidad = Some(st.identidad.clone());
+        op.texto = texto;
+        op.pin = pin;
+        let e = emitir.clone();
+        op.progreso = Some(Arc::new(move |f| match f {
+            FaseEnvio::Esperando => e("esperando", 0, 0, None),
+            FaseEnvio::Enviando { bytes, total } => e("enviando", bytes, total, None),
+        }));
+        tauri::async_runtime::spawn(async move {
+            let r = emisor::enviar(op).await.map(|inf| inf.bytes_enviados);
+            fin_envio(&estado, &clave, &emitir, r, texto_h);
+            estado.envios.lock().unwrap().remove(&id);
+        })
+    };
+    st.envios.lock().unwrap().insert(id, tarea);
     Ok(id)
+}
+
+/// Final de un envío: evento para la interfaz y entrada en el historial.
+fn fin_envio(
+    estado: &Estado,
+    clave: &str,
+    emitir: &impl Fn(&'static str, u64, u64, Option<String>),
+    r: anyhow::Result<u64>,
+    texto: Option<String>,
+) {
+    match r {
+        Ok(b) => {
+            emitir("hecho", b, b, None);
+            estado.apuntar(clave, "hecho", None, texto);
+        }
+        Err(err) => match err.downcast_ref::<Rechazado>() {
+            Some(Rechazado(m)) if m == MOTIVO_PIN => {
+                emitir("pin", 0, 0, None);
+                estado.en_curso.lock().unwrap().remove(clave);
+            }
+            Some(_) => {
+                emitir("rechazado", 0, 0, None);
+                estado.apuntar(clave, "rechazado", None, texto);
+            }
+            None => {
+                emitir("error", 0, 0, Some(format!("{err:#}")));
+                estado.apuntar(clave, "error", None, texto);
+            }
+        },
+    }
 }
 
 #[tauri::command]
 fn cancelar(app: AppHandle, st: Est, id: u64) {
-    if let Some(t) = st.envios.lock().unwrap().remove(&id) {
+    let t = st.envios.lock().unwrap().remove(&id);
+    if let Some(t) = t {
         t.abort();
-        let _ = app.emit("envio", EventoEnvio { id, destino: String::new(), fase: "cancelado", bytes: 0, total: 0, mensaje: None });
+        st.apuntar(&format!("s{id}"), "cancelado", None, None);
+        let _ = app.emit("envio", EventoEnvio { id, fase: "cancelado", bytes: 0, total: 0, mensaje: None });
     }
 }
 
 #[tauri::command]
-fn responder(st: Est, id: u64, aceptar: bool) {
-    if let Some(tx) = st.solicitudes.lock().unwrap().remove(&id) {
-        let _ = tx.send(aceptar);
+fn responder(st: Est, id: String, aceptar: bool) {
+    let tx = st.solicitudes.lock().unwrap().remove(&id);
+    if let Some(tx) = tx {
+        let _ = tx.send(if aceptar { Veredicto::Aceptar } else { Veredicto::Rechazar });
+        if !aceptar {
+            st.apuntar(&format!("r{id}"), "rechazado", None, None);
+        }
     }
 }
 
@@ -328,79 +637,314 @@ fn responder(st: Est, id: u64, aceptar: bool) {
 #[tauri::command]
 async fn sondear(st: Est<'_>, ip: String) -> Result<(), String> {
     let ip: IpAddr = ip.trim().parse().map_err(|_| "Esa IP no es válida".to_string())?;
+    if let Some(ls) = st.localsend() {
+        ls.sondear(ip).await;
+    }
     st.desc.sondear(ip).await.map_err(|e| e.to_string())
 }
 
-// ---------- Arranque ----------
+#[tauri::command]
+fn copiar(app: AppHandle, texto: String) -> Result<(), String> {
+    app.clipboard().write_text(texto).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn portapapeles(app: AppHandle) -> Result<String, String> {
+    app.clipboard().read_text().map_err(|_| "El portapapeles no tiene texto".to_string())
+}
+
+#[tauri::command]
+fn historial(st: Est) -> Vec<EntradaHistorial> {
+    st.historial.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn borrar_historial(st: Est) {
+    let mut h = st.historial.lock().unwrap();
+    h.clear();
+    datos::escribir(&st.ruta_historial, &*h);
+}
+
+#[tauri::command]
+async fn compartir_enlace(app: AppHandle, st: Est<'_>, rutas: Vec<String>) -> Result<EnlaceUi, String> {
+    let mut actual = st.enlace.lock().await;
+    *actual = None;
+    let h = app.clone();
+    let e = enlace::compartir(rutas.into_iter().map(PathBuf::from).collect(), move |n| {
+        let _ = h.emit("enlace", n);
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))?;
+    let ui = EnlaceUi { url: e.url.clone(), qr: e.qr.clone() };
+    *actual = Some(e);
+    Ok(ui)
+}
+
+#[tauri::command]
+async fn parar_enlace(st: Est<'_>) -> Result<(), String> {
+    *st.enlace.lock().await = None;
+    Ok(())
+}
+
+#[tauri::command]
+async fn buscar_actualizacion(app: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_updater::UpdaterExt;
+        let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+        Ok(u.map(|u| u.version))
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+async fn actualizar(app: AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_updater::UpdaterExt;
+        let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+        if let Some(u) = u {
+            u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+            app.restart();
+        }
+    }
+    let _ = app;
+    Ok(())
+}
+
+#[tauri::command]
+fn salir(app: AppHandle) {
+    app.exit(0);
+}
+
+// ---------- Recepción ----------
+
+/// Datos de una solicitud entrante, venga de GZ Drop o de LocalSend.
+struct Entrante {
+    de: String,
+    huella: Option<String>,
+    ip: IpAddr,
+    archivos: Vec<EntradaManifiesto>,
+    total: u64,
+    pin: Option<String>,
+    texto: Option<String>,
+    responder: oneshot::Sender<Veredicto>,
+}
+
+/// Decide qué hacer con una solicitud (PIN, recepción rápida o preguntar) y avisa a la interfaz.
+fn atender_solicitud(app: &AppHandle, estado: &Estado, id: String, s: Entrante) {
+    let a = estado.ajustes();
+    let ingles = a.ingles();
+    if !a.pin.is_empty() && s.pin.as_deref() != Some(a.pin.as_str()) {
+        let _ = s.responder.send(Veredicto::PinIncorrecto);
+        return;
+    }
+    let favorito = a.es_favorito(s.huella.as_deref());
+
+    // Un texto ya ha llegado entero con la solicitud: se acepta y se enseña.
+    if let Some(texto) = s.texto {
+        let _ = s.responder.send(Veredicto::Aceptar);
+        let copiado = a.copiar_textos && app.clipboard().write_text(texto.clone()).is_ok();
+        let clave = format!("r{id}");
+        estado
+            .en_curso
+            .lock()
+            .unwrap()
+            .insert(clave.clone(), EnCurso { sentido: "entra", dispositivo: s.de.clone(), archivos: 0, bytes: 0, nombres: vec![] });
+        estado.apuntar(&clave, "hecho", None, Some(texto.clone()));
+        let cuerpo: String = texto.chars().take(120).collect();
+        notificar(app, &s.de, &cuerpo);
+        let _ = app.emit("texto", TextoUi { de: s.de, texto, copiado });
+        return;
+    }
+
+    let aceptada = match a.recepcion {
+        ModoRecepcion::Todos => true,
+        ModoRecepcion::Favoritos => favorito,
+        ModoRecepcion::Preguntar => false,
+    };
+    let ui = SolicitudUi {
+        id: id.clone(),
+        de: s.de.clone(),
+        ip: s.ip.to_string(),
+        n: s.archivos.len(),
+        total: s.total,
+        favorito,
+        aceptada,
+        archivos: s.archivos.iter().take(50).map(|x| ArchivoUi { ruta: x.ruta.clone(), tamano: x.tamano }).collect(),
+    };
+    estado.en_curso.lock().unwrap().insert(
+        format!("r{id}"),
+        EnCurso {
+            sentido: "entra",
+            dispositivo: s.de.clone(),
+            archivos: s.archivos.len(),
+            bytes: s.total,
+            nombres: s.archivos.iter().take(5).map(|x| x.ruta.clone()).collect(),
+        },
+    );
+    if aceptada {
+        let _ = s.responder.send(Veredicto::Aceptar);
+    } else {
+        estado.solicitudes.lock().unwrap().insert(id.clone(), s.responder);
+        let cuerpo = match (ingles, ui.n) {
+            (false, 1) => "Quiere enviarte un archivo".to_string(),
+            (false, n) => format!("Quiere enviarte {n} archivos"),
+            (true, 1) => "Wants to send you a file".to_string(),
+            (true, n) => format!("Wants to send you {n} files"),
+        };
+        notificar(app, &ui.de, &cuerpo);
+    }
+    let _ = app.emit("solicitud", ui);
+}
+
+fn progreso_recepcion(app: &AppHandle, id: String, bytes: u64, total: u64) {
+    let _ = app.emit("recepcion", EventoRecibo { id, fase: "recibiendo", bytes, total, mensaje: None });
+}
+
+fn fin_recepcion(app: &AppHandle, estado: &Estado, id: String, resultado: Result<u64, String>) {
+    let pendiente = estado.solicitudes.lock().unwrap().remove(&id).is_some();
+    let clave = format!("r{id}");
+    let Some(de) = estado.en_curso.lock().unwrap().get(&clave).map(|c| c.dispositivo.clone()) else {
+        // Textos y rechazos ya apuntados.
+        return;
+    };
+    let a = estado.ajustes();
+    let ev = |fase, bytes, mensaje| EventoRecibo { id: id.clone(), fase, bytes, total: bytes, mensaje };
+    let ev = match resultado {
+        Ok(b) => {
+            estado.apuntar(&clave, "hecho", Some(a.carpeta.to_string_lossy().into_owned()), None);
+            notificar(app, &de, if a.ingles() { "Received" } else { "Recibido" });
+            ev("hecho", b, None)
+        }
+        Err(_) if pendiente => {
+            estado.apuntar(&clave, "rechazado", None, None);
+            ev("caducado", 0, None)
+        }
+        Err(e) if e.contains(motor::protocolo::MOTIVO_RECHAZADO) => {
+            estado.apuntar(&clave, "rechazado", None, None);
+            ev("rechazado", 0, None)
+        }
+        Err(e) => {
+            estado.apuntar(&clave, "error", None, None);
+            ev("error", 0, Some(e))
+        }
+    };
+    let _ = app.emit("recepcion", ev);
+}
 
 fn atender_recepcion(app: AppHandle, estado: Arc<Estado>, mut eventos: tokio::sync::mpsc::UnboundedReceiver<EventoRecepcion>) {
     tauri::async_runtime::spawn(async move {
-        let recibo = |id, fase, bytes, total, mensaje| EventoRecibo { id, fase, bytes, total, mensaje };
         while let Some(ev) = eventos.recv().await {
             match ev {
                 EventoRecepcion::Solicitud(s) => {
-                    let ui = SolicitudUi {
-                        id: s.id,
-                        de: s.de.clone(),
-                        ip: s.ip.to_string(),
-                        n: s.archivos.len(),
+                    let e = Entrante {
+                        de: s.de,
+                        huella: s.huella,
+                        ip: s.ip,
+                        archivos: s.archivos,
                         total: s.total,
-                        archivos: s.archivos.iter().take(50).map(|a| ArchivoUi { ruta: a.ruta.clone(), tamano: a.tamano }).collect(),
+                        pin: s.pin,
+                        texto: s.texto,
+                        responder: s.responder,
                     };
-                    estado.solicitudes.lock().unwrap().insert(s.id, s.responder);
-                    let enfocada = app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
-                    if !enfocada {
-                        let cuerpo = if ui.n == 1 { "Quiere enviarte un archivo".to_string() } else { format!("Quiere enviarte {} archivos", ui.n) };
-                        let _ = app.notification().builder().title(&ui.de).body(cuerpo).show();
-                    }
-                    let _ = app.emit("solicitud", ui);
+                    atender_solicitud(&app, &estado, s.id.to_string(), e);
                 }
-                EventoRecepcion::Progreso { id, bytes, total } => {
-                    let _ = app.emit("recepcion", recibo(id, "recibiendo", bytes, total, None));
-                }
+                EventoRecepcion::Progreso { id, bytes, total } => progreso_recepcion(&app, id.to_string(), bytes, total),
                 EventoRecepcion::Terminado { id, resultado } => {
-                    let pendiente = estado.solicitudes.lock().unwrap().remove(&id).is_some();
-                    let ev = match resultado {
-                        Ok(r) => recibo(id, "hecho", r.bytes_recibidos, r.bytes_recibidos, None),
-                        Err(_) if pendiente => recibo(id, "caducado", 0, 0, None),
-                        Err(e) if e.contains("no aceptado") => recibo(id, "rechazado", 0, 0, None),
-                        Err(e) => recibo(id, "error", 0, 0, Some(e)),
-                    };
-                    let _ = app.emit("recepcion", ev);
+                    fin_recepcion(&app, &estado, id.to_string(), resultado.map(|r| r.bytes_recibidos))
                 }
             }
         }
     });
 }
 
+// ---------- Bandeja del sistema ----------
+
+#[cfg(desktop)]
+mod bandeja {
+    use tauri::{
+        menu::{Menu, MenuItem},
+        tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+        AppHandle, Wry,
+    };
+
+    fn menu(app: &AppHandle, ingles: bool) -> tauri::Result<Menu<Wry>> {
+        let (abrir, salir) = if ingles { ("Open GZ Drop", "Quit") } else { ("Abrir GZ Drop", "Salir") };
+        Menu::with_items(
+            app,
+            &[&MenuItem::with_id(app, "abrir", abrir, true, None::<&str>)?, &MenuItem::with_id(app, "salir", salir, true, None::<&str>)?],
+        )
+    }
+
+    pub fn crear(app: &AppHandle, ingles: bool) -> tauri::Result<()> {
+        TrayIconBuilder::with_id("principal")
+            .icon(app.default_window_icon().cloned().expect("sin icono"))
+            .tooltip("GZ Drop")
+            .menu(&menu(app, ingles)?)
+            .show_menu_on_left_click(false)
+            .on_menu_event(|app, e| match e.id().as_ref() {
+                "abrir" => super::mostrar_ventana(app),
+                "salir" => app.exit(0),
+                _ => {}
+            })
+            .on_tray_icon_event(|t, e| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                    super::mostrar_ventana(t.app_handle());
+                }
+            })
+            .build(app)?;
+        Ok(())
+    }
+
+    pub fn traducir(app: &AppHandle, ingles: bool) {
+        if let (Some(t), Ok(m)) = (app.tray_by_id("principal"), menu(app, ingles)) {
+            let _ = t.set_menu(Some(m));
+        }
+    }
+}
+
+// ---------- Arranque ----------
+
 pub fn run() {
     let mut builder = tauri::Builder::default();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
-        }));
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+                mostrar_ventana(app);
+                let rutas = rutas_de_argumentos(&args);
+                if !rutas.is_empty() {
+                    let _ = app.emit("anadir", rutas);
+                }
+            }))
+            .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimizada"])))
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             tls::instalar_proveedor();
             let handle = app.handle().clone();
-            let ruta_ajustes = app.path().app_config_dir()?.join("ajustes.json");
+            let config = app.path().app_config_dir()?;
+            let ruta_ajustes = config.join("ajustes.json");
+            let ruta_historial = config.join("historial.json");
             let ajustes = ajustes_iniciales(&handle, &ruta_ajustes);
+            let identidad = tls::identidad_guardada(&config.join("identidad"))?;
             let tipo = tipo_equipo();
 
             let carpeta = ajustes.carpeta.clone();
             let (receptor, eventos) = tauri::async_runtime::block_on(async {
                 // Si el puerto está ocupado (otra copia en este equipo), uno libre: el anuncio lo dice.
-                Receptor::nuevo(SocketAddr::from(([0, 0, 0, 0], PUERTO)), carpeta.clone())
-                    .or_else(|_| Receptor::nuevo(SocketAddr::from(([0, 0, 0, 0], 0)), carpeta))
+                Receptor::con_identidad(SocketAddr::from(([0, 0, 0, 0], PUERTO)), carpeta.clone(), &identidad)
+                    .or_else(|_| Receptor::con_identidad(SocketAddr::from(([0, 0, 0, 0], 0)), carpeta, &identidad))
             })?;
             let anuncio = Anuncio {
                 app: "gzdrop".into(),
@@ -415,42 +959,102 @@ pub fn run() {
             let desc = tauri::async_runtime::block_on(async { Descubrimiento::iniciar(anuncio) })?;
             tauri::async_runtime::spawn(receptor.clone().servir());
 
+            let args: Vec<String> = std::env::args().collect();
+            let minimizada = args.iter().any(|a| a == "--minimizada");
             let estado = Arc::new(Estado {
+                historial: Mutex::new(datos::leer(&ruta_historial).unwrap_or_default()),
                 ajustes: Mutex::new(ajustes),
                 ruta_ajustes,
+                ruta_historial,
                 tipo,
+                identidad,
                 desc: desc.clone(),
                 receptor,
+                localsend: Mutex::new(None),
                 solicitudes: Mutex::new(HashMap::new()),
                 envios: Mutex::new(HashMap::new()),
+                en_curso: Mutex::new(HashMap::new()),
                 siguiente: AtomicU64::new(1),
+                enlace: tokio::sync::Mutex::new(None),
+                iniciales: Mutex::new(rutas_de_argumentos(&args)),
             });
             estado.guardar();
             app.manage(estado.clone());
 
-            let h = handle.clone();
+            // LocalSend: su propio descubrimiento y servidor, en paralelo al de GZ Drop.
+            {
+                let (h, e) = (handle.clone(), estado.clone());
+                tauri::async_runtime::spawn(async move {
+                    match localsend::LocalSend::iniciar(h, e.clone()).await {
+                        Ok(ls) => {
+                            ls.activar(e.ajustes().localsend);
+                            *e.localsend.lock().unwrap() = Some(ls);
+                        }
+                        Err(err) => eprintln!("LocalSend no disponible: {err:#}"),
+                    }
+                });
+            }
+
+            let (h, e) = (handle.clone(), estado.clone());
             let mut cambios = desc.suscribir();
             tauri::async_runtime::spawn(async move {
                 while cambios.changed().await.is_ok() {
-                    let lista = cambios.borrow_and_update().clone();
-                    let _ = h.emit("dispositivos", lista);
+                    cambios.borrow_and_update();
+                    e.avisar_dispositivos(&h);
                 }
             });
-            atender_recepcion(handle, estado, eventos);
+            atender_recepcion(handle.clone(), estado.clone(), eventos);
+
+            #[cfg(desktop)]
+            {
+                bandeja::crear(&handle, estado.ajustes().ingles())?;
+                if minimizada {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.hide();
+                    }
+                }
+            }
+            let _ = minimizada;
             Ok(())
+        })
+        .on_window_event(|w, e| {
+            // Cerrar con la bandeja activada solo esconde la ventana: se sigue recibiendo.
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                let estado = w.app_handle().state::<Arc<Estado>>();
+                if estado.ajustes().bandeja {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
+            let _ = (w, e);
         })
         .invoke_handler(tauri::generate_handler![
             inicio,
+            rutas_iniciales,
             cambiar_alias,
+            cambiar_ajustes,
+            favorito,
+            quitar_favorito,
+            iniciar_con_sistema,
             elegir_destino,
-            abrir_destino,
+            abrir,
             elegir_archivos,
             elegir_carpeta,
             medir,
             enviar,
             cancelar,
             responder,
-            sondear
+            sondear,
+            copiar,
+            portapapeles,
+            historial,
+            borrar_historial,
+            compartir_enlace,
+            parar_enlace,
+            buscar_actualizacion,
+            actualizar,
+            salir
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo arrancar GZ Drop");

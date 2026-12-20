@@ -1,38 +1,66 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { $, archivos, el, iconos, tamano, tiempo } from "./dom";
+import { $, archivos, el, fecha, iconos, numero, tamano, tiempo } from "./dom";
+import { elegirIdioma, t } from "./i18n";
 
 type Tipo = "escritorio" | "portatil" | "movil" | "tablet";
-interface Dispositivo { id: string; alias: string; tipo: Tipo; ip: string; puerto: number; huella: string }
-interface Inicio { yo: { id: string; alias: string; tipo: Tipo; equipo: string }; carpeta: string; dispositivos: Dispositivo[]; puerto: number }
+interface Dispositivo { id: string; alias: string; tipo: Tipo; ip: string; puerto: number; huella: string; protocolo: "gzdrop" | "localsend"; favorito: boolean }
+interface Favorito { id: string; alias: string; huella: string }
+interface Ajustes {
+  alias: string; carpeta: string; tema: string; idioma: string; recepcion: "preguntar" | "favoritos" | "todos";
+  pin: string; favoritos: Favorito[]; bandeja: boolean; copiar_textos: boolean; localsend: boolean;
+}
+interface Inicio { tipo: Tipo; equipo: string; ajustes: Ajustes; dispositivos: Dispositivo[]; escritorio: boolean; version: string }
 interface Medida { ruta: string; nombre: string; carpeta: boolean; archivos: number; tamano: number }
-interface EventoEnvio { id: number; destino: string; fase: string; bytes: number; total: number; mensaje: string | null }
-interface EventoRecibo { id: number; fase: string; bytes: number; total: number; mensaje: string | null }
-interface Solicitud { id: number; de: string; ip: string; n: number; total: number; archivos: { ruta: string; tamano: number }[] }
+interface EventoEnvio { id: number; fase: string; bytes: number; total: number; mensaje: string | null }
+interface EventoRecibo { id: string; fase: string; bytes: number; total: number; mensaje: string | null }
+interface Solicitud { id: string; de: string; ip: string; n: number; total: number; favorito: boolean; aceptada: boolean; archivos: { ruta: string; tamano: number }[] }
+interface TextoRecibido { de: string; texto: string; copiado: boolean }
+interface Historial { fecha: number; sentido: "sale" | "entra"; dispositivo: string; archivos: number; bytes: number; estado: string; nombres: string[]; carpeta: string | null; texto: string | null }
 
 interface Fila {
   li: HTMLLIElement; estado: HTMLElement; barra: HTMLElement; acciones: HTMLElement;
-  sentido: "sale" | "entra"; terminada: boolean;
-  muestras: { t: number; b: number }[];
+  terminada: boolean; muestras: { t: number; b: number }[];
+  /** Para reintentar con PIN. */
+  reintento?: { dispositivo: Dispositivo; rutas: string[]; texto: string | null };
 }
 
+let ajustes: Ajustes;
 let equipo = "";
+let version = "";
 let dispositivos: Dispositivo[] = [];
 const vistos = new Set<string>();
 let salida: Medida[] = [];
+let textoSalida: string | null = null;
 const filas = new Map<string, Fila>();
 const cola: Solicitud[] = [];
 
-// ---------- Quién soy ----------
+// ---------- Tema e idioma ----------
 
-function pintarAlias(alias: string) {
-  $("alias").textContent = alias;
+function aplicarTema() {
+  document.documentElement.dataset.tema = ajustes.tema;
 }
+
+async function cambiar(cambio: Partial<Ajustes>) {
+  ajustes = await invoke<Ajustes>("cambiar_ajustes", { cambio });
+  aplicarTema();
+  elegirIdioma(ajustes.idioma);
+  repintarTodo();
+}
+
+function repintarTodo() {
+  pintarSalida();
+  pintarDispositivos();
+  pintarDestino();
+  $("aj-version").textContent = t("aj_version", { v: version });
+}
+
+// ---------- Quién soy ----------
 
 $("alias").onclick = () => {
   const input = $<HTMLInputElement>("alias-input");
-  input.value = $("alias").textContent ?? "";
+  input.value = ajustes.alias;
   input.placeholder = equipo;
   $("alias").hidden = true;
   $("alias-form").hidden = false;
@@ -46,8 +74,8 @@ const cerrarAlias = () => {
 
 $<HTMLFormElement>("alias-form").onsubmit = async (e) => {
   e.preventDefault();
-  const alias = await invoke<string>("cambiar_alias", { alias: $<HTMLInputElement>("alias-input").value });
-  pintarAlias(alias);
+  ajustes.alias = await invoke<string>("cambiar_alias", { alias: $<HTMLInputElement>("alias-input").value });
+  $("alias").textContent = ajustes.alias;
   cerrarAlias();
 };
 $("alias-input").onkeydown = (e) => {
@@ -62,49 +90,92 @@ $("alias-input").onblur = () => setTimeout(() => {
 async function anadir(rutas: string[]) {
   const nuevas = rutas.filter((r) => !salida.some((m) => m.ruta === r));
   if (!nuevas.length) return;
-  const medidas = await invoke<Medida[]>("medir", { rutas: nuevas });
-  salida = salida.concat(medidas);
+  textoSalida = null;
+  salida = salida.concat(await invoke<Medida[]>("medir", { rutas: nuevas }));
   pintarSalida();
 }
 
+function ponerTexto(texto: string) {
+  texto = texto.trim();
+  if (!texto) return;
+  salida = [];
+  textoSalida = texto;
+  pintarSalida();
+}
+
+const hayAlgo = () => salida.length > 0 || textoSalida !== null;
+
 function pintarSalida() {
-  const lista = $("lista");
-  lista.replaceChildren(
-    ...salida.map((m) => {
-      const li = el("li");
-      const ico = el("span", "ico");
-      ico.innerHTML = m.carpeta ? iconos.carpeta : iconos.archivo;
-      const nombre = el("span", "nombre", m.nombre);
-      nombre.title = m.ruta;
-      const tam = el("span", "tam", m.carpeta ? `${archivos(m.archivos)} · ${tamano(m.tamano)}` : tamano(m.tamano));
-      const quitar = el("button", "quieto quitar", "Quitar");
-      quitar.type = "button";
-      quitar.onclick = () => {
-        salida = salida.filter((x) => x !== m);
-        pintarSalida();
-      };
-      li.append(ico, nombre, tam, quitar);
-      return li;
-    }),
-  );
-  const hay = salida.length > 0;
+  const items: HTMLLIElement[] = [];
+  if (textoSalida !== null) {
+    const li = el("li");
+    const ico = el("span", "ico");
+    ico.innerHTML = iconos.texto;
+    const nombre = el("span", "nombre", textoSalida.replace(/\s+/g, " ").slice(0, 120));
+    const quitar = el("button", "quieto quitar", t("quitar"));
+    quitar.type = "button";
+    quitar.onclick = () => {
+      textoSalida = null;
+      pintarSalida();
+    };
+    li.append(ico, nombre, el("span", "tam", t("texto_item")), quitar);
+    items.push(li);
+  }
+  for (const m of salida) {
+    const li = el("li");
+    const ico = el("span", "ico");
+    ico.innerHTML = m.carpeta ? iconos.carpeta : iconos.archivo;
+    const nombre = el("span", "nombre", m.nombre);
+    nombre.title = m.ruta;
+    const tam = el("span", "tam", m.carpeta ? `${archivos(m.archivos)} · ${tamano(m.tamano)}` : tamano(m.tamano));
+    const quitar = el("button", "quieto quitar", t("quitar"));
+    quitar.type = "button";
+    quitar.onclick = () => {
+      salida = salida.filter((x) => x !== m);
+      pintarSalida();
+    };
+    li.append(ico, nombre, tam, quitar);
+    items.push(li);
+  }
+  $("lista").replaceChildren(...items);
+  const hay = hayAlgo();
   $("zona-vacia").hidden = hay;
   $("vaciar").hidden = !hay;
+  $("por-enlace").hidden = salida.length === 0;
   const n = salida.reduce((a, m) => a + m.archivos, 0);
   const b = salida.reduce((a, m) => a + m.tamano, 0);
-  $("resumen").textContent = hay ? `${archivos(n)} · ${tamano(b)}. Elige a quién mandarlo.` : "";
+  $("resumen").textContent = salida.length ? `${archivos(n)} · ${tamano(b)}. ${t("elige_destino")}` : textoSalida !== null ? t("elige_destino") : "";
   if (hay) $("pista").hidden = true;
   pintarDispositivos();
 }
 
 $("vaciar").onclick = () => {
   salida = [];
+  textoSalida = null;
   pintarSalida();
 };
 $("mas-archivos").onclick = async () => anadir(await invoke<string[]>("elegir_archivos"));
 $("mas-carpeta").onclick = async () => {
   const c = await invoke<string | null>("elegir_carpeta");
   if (c) anadir([c]);
+};
+
+const escribir = $<HTMLDialogElement>("escribir");
+$("mas-texto").onclick = () => {
+  $<HTMLTextAreaElement>("es-texto").value = textoSalida ?? "";
+  escribir.showModal();
+};
+$("es-cancelar").onclick = () => escribir.close();
+$("es-listo").onclick = () => {
+  ponerTexto($<HTMLTextAreaElement>("es-texto").value);
+  escribir.close();
+};
+$("mas-portapapeles").onclick = async () => {
+  try {
+    ponerTexto(await invoke<string>("portapapeles"));
+  } catch (err) {
+    aviso(String(err));
+  }
 };
 
 getCurrentWebview().onDragDropEvent((e) => {
@@ -118,26 +189,66 @@ getCurrentWebview().onDragDropEvent((e) => {
   }
 });
 
-// ---------- Cerca de ti ----------
+// ---------- Compartir por enlace ----------
 
-const nombreTipo: Record<Tipo, string> = { escritorio: "Ordenador", portatil: "Portátil", movil: "Móvil", tablet: "Tablet" };
+const dEnlace = $<HTMLDialogElement>("enlace");
+$("por-enlace").onclick = async () => {
+  try {
+    const r = await invoke<{ url: string; qr: string }>("compartir_enlace", { rutas: salida.map((m) => m.ruta) });
+    $("en-qr").innerHTML = r.qr;
+    $("en-url").textContent = r.url;
+    $("en-descargas").textContent = t("enlace_descargas", { n: 0 });
+    dEnlace.showModal();
+  } catch (err) {
+    aviso(String(err));
+  }
+};
+$("en-copiar").onclick = async () => {
+  await invoke("copiar", { texto: $("en-url").textContent });
+  $("en-copiar").textContent = t("copiado");
+  setTimeout(() => ($("en-copiar").textContent = t("copiar")), 1500);
+};
+$("en-parar").onclick = () => dEnlace.close();
+dEnlace.onclose = () => invoke("parar_enlace");
+listen<number>("enlace", ({ payload }) => {
+  $("en-descargas").textContent = t("enlace_descargas", { n: payload });
+});
+
+// ---------- Cerca de ti ----------
 
 function pintarDispositivos() {
   const ul = $("dispositivos");
   ul.replaceChildren(
     ...dispositivos.map((d) => {
       const li = el("li");
-      const b = el("button", "disp");
-      b.type = "button";
-      if (!salida.length) b.classList.add("sin-nada");
-      if (!vistos.has(d.id)) b.classList.add("nuevo");
+      const card = el("div", "disp");
+      if (!hayAlgo()) card.classList.add("sin-nada");
+      if (!vistos.has(d.id)) card.classList.add("nuevo");
+      if (d.favorito) card.classList.add("favorito");
+      const principal = el("button", "principal");
+      principal.type = "button";
+      principal.setAttribute("aria-label", `${t("enviar")}: ${d.alias}`);
+      principal.onclick = () => enviarA(d);
       const ico = el("span", "ico");
       ico.innerHTML = iconos[d.tipo] ?? iconos.escritorio;
-      const textos = el("span");
-      textos.append(el("div", "alias", d.alias), el("div", "detalle", `${nombreTipo[d.tipo] ?? "Dispositivo"} · ${d.ip}`));
-      b.append(ico, textos, el("span", "enviar", "Enviar"));
-      b.onclick = () => enviarA(d);
-      li.append(b);
+      const textos = el("span", "textos");
+      const detalle = el("div", "detalle");
+      detalle.append(`${t(d.tipo)} · ${d.ip}`);
+      if (d.protocolo === "localsend") detalle.append(el("span", "sello", "LocalSend"));
+      textos.append(el("div", "alias", d.alias), detalle);
+      const estrella = el("button", "estrella");
+      estrella.type = "button";
+      estrella.innerHTML = iconos.estrella;
+      estrella.title = d.favorito ? t("favorito_si") : t("favorito_no");
+      estrella.setAttribute("aria-label", estrella.title);
+      estrella.setAttribute("aria-pressed", String(d.favorito));
+      estrella.onclick = async () => {
+        await invoke("favorito", { id: d.id, si: !d.favorito });
+        const a = await invoke<Inicio>("inicio");
+        ajustes = a.ajustes;
+      };
+      card.append(principal, ico, textos, el("span", "enviar", t("enviar")), estrella);
+      li.append(card);
       return li;
     }),
   );
@@ -145,47 +256,70 @@ function pintarDispositivos() {
   $("nadie").hidden = dispositivos.length > 0;
 }
 
-async function enviarA(d: Dispositivo) {
-  if (!salida.length) {
+function enviarA(d: Dispositivo) {
+  if (!hayAlgo()) {
     const pista = $("pista");
+    pista.textContent = t("primero");
     pista.hidden = false;
     pista.classList.remove("sacude");
     void pista.offsetWidth;
     pista.classList.add("sacude");
     return;
   }
+  lanzar(d, salida.map((m) => m.ruta), textoSalida, null);
+}
+
+async function lanzar(d: Dispositivo, rutas: string[], texto: string | null, pin: string | null, fila_?: Fila) {
   const n = salida.reduce((a, m) => a + m.archivos, 0);
   const b = salida.reduce((a, m) => a + m.tamano, 0);
   try {
-    const id = await invoke<number>("enviar", { dispositivo: d.id, rutas: salida.map((m) => m.ruta) });
-    const f = fila(`s${id}`, "sale", `A ${d.alias}`, `${archivos(n)} · ${tamano(b)}`);
-    f.estado.textContent = "Conectando…";
+    const id = await invoke<number>("enviar", { dispositivo: d.id, rutas, texto, pin });
+    const sub = texto !== null ? t("texto_item") : `${archivos(n)} · ${tamano(b)}`;
+    const f = fila_ ? recolocar(fila_, `s${id}`) : fila(`s${id}`, "sale", `${t("h_sale", { d: d.alias })}`, sub, Number(id));
+    f.reintento = { dispositivo: d, rutas, texto };
+    f.estado.textContent = t("conectando");
   } catch (err) {
     aviso(String(err));
   }
+}
+
+/** Reutiliza la fila de un envío que pidió PIN para el reintento. */
+function recolocar(f: Fila, clave: string): Fila {
+  for (const [k, v] of filas) if (v === f) filas.delete(k);
+  filas.set(clave, f);
+  f.terminada = false;
+  f.li.classList.remove("mal", "hecha");
+  const id = Number(clave.slice(1));
+  f.acciones.replaceChildren(botonCancelar(id));
+  return f;
 }
 
 $<HTMLFormElement>("ip-form").onsubmit = async (e) => {
   e.preventDefault();
   const ip = $<HTMLInputElement>("ip").value.trim();
   if (!ip) return;
-  const aviso = $("ip-aviso");
+  const avisoIp = $("ip-aviso");
   try {
+    avisoIp.textContent = t("ip_preguntando", { ip });
     await invoke("sondear", { ip });
-    aviso.textContent = `Preguntando a ${ip}…`;
     setTimeout(() => {
-      aviso.textContent = dispositivos.some((d) => d.ip === ip)
-        ? "Encontrado."
-        : "No contesta. Comprueba que tiene GZ Drop abierto y que estáis en la misma red.";
+      avisoIp.textContent = dispositivos.some((d) => d.ip === ip) ? t("ip_encontrado") : t("ip_no");
     }, 2500);
   } catch (err) {
-    aviso.textContent = String(err);
+    avisoIp.textContent = String(err);
   }
 };
 
 // ---------- Envíos y recepciones ----------
 
-function fila(clave: string, sentido: "sale" | "entra", titulo: string, sub: string): Fila {
+function botonCancelar(id: number) {
+  const cancelar = el("button", "quieto", t("cancelar"));
+  cancelar.type = "button";
+  cancelar.onclick = () => invoke("cancelar", { id });
+  return cancelar;
+}
+
+function fila(clave: string, sentido: "sale" | "entra", titulo: string, sub: string, idEnvio?: number): Fila {
   const li = el("li", `fila ${sentido}`);
   const flecha = el("span", "sentido", sentido === "sale" ? "↑" : "↓");
   const cuerpo = el("div");
@@ -198,14 +332,9 @@ function fila(clave: string, sentido: "sale" | "entra", titulo: string, sub: str
   li.append(flecha, cuerpo, acciones);
   $("filas").prepend(li);
   $("transferencias").hidden = false;
-  const f: Fila = { li, estado, barra, acciones, sentido, terminada: false, muestras: [] };
+  const f: Fila = { li, estado, barra, acciones, terminada: false, muestras: [] };
   filas.set(clave, f);
-  if (sentido === "sale") {
-    const cancelar = el("button", "quieto", "Cancelar");
-    cancelar.type = "button";
-    cancelar.onclick = () => invoke("cancelar", { id: Number(clave.slice(1)) });
-    acciones.append(cancelar);
-  }
+  if (idEnvio !== undefined) acciones.append(botonCancelar(idEnvio));
   return f;
 }
 
@@ -215,10 +344,9 @@ function progreso(f: Fila, bytes: number, total: number) {
   while (f.muestras.length > 2 && ahora - f.muestras[0].t > 3000) f.muestras.shift();
   const a = f.muestras[0];
   const vel = ahora > a.t ? ((bytes - a.b) / (ahora - a.t)) * 1000 : 0;
-  const pct = total ? Math.min(100, (bytes / total) * 100) : 0;
-  f.barra.style.width = `${pct}%`;
-  const partes = [`${tamano(bytes)} de ${tamano(total)}`];
-  if (vel > 0) partes.push(`${tamano(vel)}/s`, `quedan ${tiempo((total - bytes) / vel)}`);
+  f.barra.style.width = `${total ? Math.min(100, (bytes / total) * 100) : 0}%`;
+  const partes = [`${tamano(bytes)} ${t("de")} ${tamano(total)}`];
+  if (vel > 0) partes.push(`${tamano(vel)}/s`, `${t("quedan")} ${tiempo((total - bytes) / vel)}`);
   f.estado.textContent = partes.join(" · ");
 }
 
@@ -230,24 +358,46 @@ function terminar(f: Fila, texto: string, bien: boolean, abrir = false) {
   if (bien) f.barra.style.width = "100%";
   f.acciones.replaceChildren();
   if (abrir) {
-    const b = el("button", "quieto", "Abrir carpeta");
+    const b = el("button", "quieto", t("abrir_carpeta"));
     b.type = "button";
-    b.onclick = () => invoke("abrir_destino");
+    b.onclick = () => invoke("abrir");
     f.acciones.append(b);
   }
 }
+
+// PIN: se pregunta y se reintenta con la misma fila.
+const dPin = $<HTMLDialogElement>("pedir-pin");
+let filaPin: Fila | null = null;
+function pedirPin(f: Fila) {
+  if (!f.reintento) return;
+  filaPin = f;
+  $("pin-detalle").textContent = t("pin_detalle", { de: f.reintento.dispositivo.alias });
+  $<HTMLInputElement>("pin-input").value = "";
+  dPin.showModal();
+}
+$("pin-cancelar").onclick = () => dPin.close();
+$<HTMLFormElement>("pin-form").onsubmit = (e) => {
+  e.preventDefault();
+  const pin = $<HTMLInputElement>("pin-input").value.trim();
+  dPin.close();
+  if (filaPin?.reintento && pin) {
+    const r = filaPin.reintento;
+    lanzar(r.dispositivo, r.rutas, r.texto, pin, filaPin);
+  }
+};
 
 listen<EventoEnvio>("envio", ({ payload: e }) => {
   const f = filas.get(`s${e.id}`);
   if (!f || f.terminada) return;
   switch (e.fase) {
-    case "conectando": f.estado.textContent = "Conectando…"; break;
-    case "esperando": f.estado.textContent = "Esperando a que acepte…"; break;
+    case "conectando": f.estado.textContent = t("conectando"); break;
+    case "esperando": f.estado.textContent = t("esperando"); break;
     case "enviando": progreso(f, e.bytes, e.total); break;
-    case "hecho": terminar(f, `Enviado · ${tamano(e.total)}`, true); break;
-    case "rechazado": terminar(f, "Ha dicho que no", false); break;
-    case "cancelado": terminar(f, "Cancelado", false); break;
-    default: terminar(f, `No se pudo enviar: ${e.mensaje ?? "error desconocido"}`, false);
+    case "hecho": terminar(f, `${t("enviado")} · ${tamano(e.total)}`, true); break;
+    case "rechazado": terminar(f, t("dijo_no"), false); break;
+    case "cancelado": terminar(f, t("cancelado"), false); break;
+    case "pin": terminar(f, t("pin_titulo"), false); pedirPin(f); break;
+    default: terminar(f, `${t("no_se_pudo")}: ${e.mensaje ?? ""}`, false);
   }
 });
 
@@ -257,8 +407,8 @@ listen<EventoRecibo>("recepcion", ({ payload: e }) => {
   if (!f || f.terminada) return;
   switch (e.fase) {
     case "recibiendo": progreso(f, e.bytes, e.total); break;
-    case "hecho": terminar(f, `Recibido · ${tamano(e.total)}`, true, true); break;
-    case "error": terminar(f, `Se cortó: ${e.mensaje ?? ""}. Si te lo reenvía, seguirá donde se quedó.`, false); break;
+    case "hecho": terminar(f, `${t("recibido")} · ${tamano(e.total)}`, true, true); break;
+    case "error": terminar(f, t("se_corto"), false); break;
   }
 });
 
@@ -282,34 +432,37 @@ function mostrarSolicitud() {
     if (dialogo.open) dialogo.close();
     return;
   }
-  $("sol-titulo").textContent = `${s.de} quiere enviarte ${s.n === 1 ? "un archivo" : `${s.n.toLocaleString("es")} archivos`}`;
-  $("sol-detalle").textContent = `${tamano(s.total)} en total · desde ${s.ip}`;
+  $("sol-titulo").textContent = s.n === 1 ? t("quiere_uno", { de: s.de }) : t("quiere_n", { de: s.de, n: numero(s.n) });
+  $("sol-detalle").textContent = t("en_total", { t: tamano(s.total), ip: s.ip });
   const items = s.archivos.map((a) => {
     const li = el("li");
     li.append(el("span", "", a.ruta), el("span", "", tamano(a.tamano)));
     return li;
   });
-  if (s.n > s.archivos.length) items.push(el("li", "flojo", `y ${(s.n - s.archivos.length).toLocaleString("es")} más`) as HTMLLIElement);
+  if (s.n > s.archivos.length) items.push(el("li", "flojo", t("y_mas", { n: numero(s.n - s.archivos.length) })) as HTMLLIElement);
   $("sol-archivos").replaceChildren(...items);
   if (!dialogo.open) dialogo.showModal();
   $("sol-si").focus();
 }
 
-function quitarSolicitud(id: number) {
+function quitarSolicitud(id: string) {
   const i = cola.findIndex((s) => s.id === id);
   if (i < 0) return;
   cola.splice(i, 1);
   mostrarSolicitud();
 }
 
+function filaEntrante(s: Solicitud) {
+  const titulo = t("h_entra", { d: s.de });
+  const f = fila(`r${s.id}`, "entra", titulo, `${archivos(s.n)} · ${tamano(s.total)}`);
+  f.estado.textContent = t("empezando");
+}
+
 function responder(aceptar: boolean) {
   const s = cola[0];
   if (!s) return;
   invoke("responder", { id: s.id, aceptar });
-  if (aceptar) {
-    const f = fila(`r${s.id}`, "entra", `De ${s.de}`, `${archivos(s.n)} · ${tamano(s.total)}`);
-    f.estado.textContent = "Empezando…";
-  }
+  if (aceptar) filaEntrante(s);
   quitarSolicitud(s.id);
 }
 
@@ -321,32 +474,184 @@ dialogo.oncancel = (e) => {
 };
 
 listen<Solicitud>("solicitud", ({ payload }) => {
+  if (payload.aceptada) {
+    filaEntrante(payload);
+    return;
+  }
   cola.push(payload);
   if (cola.length === 1) mostrarSolicitud();
 });
 
+// ---------- Me han enviado un texto ----------
+
+const dTexto = $<HTMLDialogElement>("texto-recibido");
+const textos: TextoRecibido[] = [];
+function mostrarTexto() {
+  const r = textos[0];
+  if (!r) return;
+  $("tr-titulo").textContent = t("te_envia_texto", { de: r.de });
+  $("tr-texto").textContent = r.texto;
+  $("tr-copiado").hidden = !r.copiado;
+  $("tr-copiar").textContent = t("copiar");
+  if (!dTexto.open) dTexto.showModal();
+}
+function siguienteTexto() {
+  textos.shift();
+  if (textos.length) mostrarTexto();
+  else dTexto.close();
+}
+$("tr-cerrar").onclick = siguienteTexto;
+$("tr-copiar").onclick = async () => {
+  await invoke("copiar", { texto: textos[0]?.texto ?? "" });
+  $("tr-copiar").textContent = t("copiado");
+  setTimeout(siguienteTexto, 600);
+};
+listen<TextoRecibido>("texto", ({ payload }) => {
+  textos.push(payload);
+  if (textos.length === 1) mostrarTexto();
+});
+
+// ---------- Historial ----------
+
+const dHist = $<HTMLDialogElement>("historial");
+$("ver-historial").onclick = async () => {
+  const h = await invoke<Historial[]>("historial");
+  const estados: Record<string, string> = { hecho: t("h_hecho"), rechazado: t("h_rechazado"), error: t("h_error"), cancelado: t("h_cancelado") };
+  $("hi-lista").replaceChildren(
+    ...h.map((x) => {
+      const li = el("li", `hi ${x.sentido}${x.estado === "hecho" ? "" : " mal"}`);
+      const cuerpo = el("div");
+      const titulo = x.sentido === "sale" ? t("h_sale", { d: x.dispositivo }) : t("h_entra", { d: x.dispositivo });
+      const que = x.texto !== null ? `«${x.texto.slice(0, 80)}»` : `${archivos(x.archivos)} · ${tamano(x.bytes)}${x.nombres.length ? ` · ${x.nombres.join(", ")}` : ""}`;
+      cuerpo.append(el("div", "titulo", titulo), el("div", "sub", que), el("div", "sub estado-h", `${fecha(x.fecha)} · ${estados[x.estado] ?? x.estado}`));
+      const acc = el("div");
+      if (x.texto !== null) {
+        const b = el("button", "quieto", t("copiar"));
+        b.onclick = () => invoke("copiar", { texto: x.texto });
+        acc.append(b);
+      } else if (x.carpeta && x.estado === "hecho") {
+        const b = el("button", "quieto", t("abrir_carpeta"));
+        b.onclick = () => invoke("abrir", { ruta: x.carpeta });
+        acc.append(b);
+      }
+      li.append(el("span", "sentido", x.sentido === "sale" ? "↑" : "↓"), cuerpo, acc);
+      return li;
+    }),
+  );
+  $("hi-vacio").hidden = h.length > 0;
+  $("hi-borrar").hidden = h.length === 0;
+  dHist.showModal();
+};
+$("hi-cerrar").onclick = () => dHist.close();
+$("hi-borrar").onclick = async () => {
+  await invoke("borrar_historial");
+  $("hi-lista").replaceChildren();
+  $("hi-vacio").hidden = false;
+  $("hi-borrar").hidden = true;
+};
+
+// ---------- Ajustes ----------
+
+const dAj = $<HTMLDialogElement>("ajustes");
+
+function pintarFavoritos() {
+  $("aj-favoritos").replaceChildren(
+    ...ajustes.favoritos.map((f) => {
+      const li = el("li");
+      const b = el("button", "quieto", t("quitar"));
+      b.type = "button";
+      b.onclick = async () => {
+        ajustes = await invoke<Ajustes>("quitar_favorito", { huella: f.huella });
+        pintarFavoritos();
+      };
+      li.append(el("span", "", f.alias), b);
+      return li;
+    }),
+  );
+  $("aj-sin-favoritos").hidden = ajustes.favoritos.length > 0;
+}
+
+$("ver-ajustes").onclick = async () => {
+  $<HTMLSelectElement>("aj-tema").value = ajustes.tema;
+  $<HTMLSelectElement>("aj-idioma").value = ajustes.idioma;
+  document.querySelectorAll<HTMLInputElement>('input[name="recepcion"]').forEach((r) => (r.checked = r.value === ajustes.recepcion));
+  $<HTMLInputElement>("aj-pin").value = ajustes.pin;
+  $<HTMLInputElement>("aj-copiar").checked = ajustes.copiar_textos;
+  $<HTMLInputElement>("aj-bandeja").checked = ajustes.bandeja;
+  $<HTMLInputElement>("aj-localsend").checked = ajustes.localsend;
+  $("aj-act-estado").textContent = "";
+  pintarFavoritos();
+  dAj.showModal();
+  if (!document.body.classList.contains("movil")) {
+    $<HTMLInputElement>("aj-inicio").checked = await invoke<boolean>("iniciar_con_sistema", { si: null }).catch(() => false);
+  }
+};
+$("aj-cerrar").onclick = () => dAj.close();
+$<HTMLSelectElement>("aj-tema").onchange = (e) => cambiar({ tema: (e.target as HTMLSelectElement).value });
+$<HTMLSelectElement>("aj-idioma").onchange = (e) => cambiar({ idioma: (e.target as HTMLSelectElement).value });
+document.querySelectorAll<HTMLInputElement>('input[name="recepcion"]').forEach((r) => {
+  r.onchange = () => cambiar({ recepcion: r.value as Ajustes["recepcion"] });
+});
+$<HTMLInputElement>("aj-pin").onchange = (e) => cambiar({ pin: (e.target as HTMLInputElement).value });
+$<HTMLInputElement>("aj-copiar").onchange = (e) => cambiar({ copiar_textos: (e.target as HTMLInputElement).checked });
+$<HTMLInputElement>("aj-bandeja").onchange = (e) => cambiar({ bandeja: (e.target as HTMLInputElement).checked });
+$<HTMLInputElement>("aj-localsend").onchange = (e) => cambiar({ localsend: (e.target as HTMLInputElement).checked });
+$<HTMLInputElement>("aj-inicio").onchange = async (e) => {
+  const c = e.target as HTMLInputElement;
+  c.checked = await invoke<boolean>("iniciar_con_sistema", { si: c.checked }).catch(() => !c.checked);
+};
+$("aj-act").onclick = async () => {
+  $("aj-act-estado").textContent = "…";
+  try {
+    const v = await invoke<string | null>("buscar_actualizacion");
+    $("aj-act-estado").textContent = v ? t("act_hay", { v }) : t("aj_al_dia");
+    if (v) mostrarActualizacion(v);
+  } catch (err) {
+    $("aj-act-estado").textContent = String(err);
+  }
+};
+$("aj-salir").onclick = () => invoke("salir");
+
+// ---------- Actualizaciones ----------
+
+function mostrarActualizacion(v: string) {
+  $("act-texto").textContent = t("act_hay", { v });
+  $("actualizacion").hidden = false;
+}
+$("act-si").onclick = async () => {
+  $<HTMLButtonElement>("act-si").disabled = true;
+  try {
+    await invoke("actualizar");
+  } catch (err) {
+    aviso(String(err));
+    $<HTMLButtonElement>("act-si").disabled = false;
+  }
+};
+
 // ---------- Destino y avisos ----------
 
-function pintarDestino(c: string) {
+function pintarDestino() {
   const b = $("destino");
-  b.textContent = c;
-  b.title = `${c}\nPulsa para cambiarla`;
+  b.textContent = ajustes.carpeta;
+  b.title = `${ajustes.carpeta}\n${t("cambiar_carpeta")}`;
 }
 
 $("destino").onclick = async () => {
   const c = await invoke<string | null>("elegir_destino");
-  if (c) pintarDestino(c);
+  if (c) {
+    ajustes.carpeta = c;
+    pintarDestino();
+  }
 };
-$("abrir").onclick = () => invoke("abrir_destino");
+$("abrir").onclick = () => invoke("abrir");
 
+let avisoTimer = 0;
 function aviso(texto: string) {
   const p = $("pista");
   p.textContent = texto;
   p.hidden = false;
-  setTimeout(() => {
-    p.hidden = true;
-    p.textContent = "Primero elige qué enviar.";
-  }, 5000);
+  clearTimeout(avisoTimer);
+  avisoTimer = window.setTimeout(() => (p.hidden = true), 5000);
 }
 
 // ---------- Arranque ----------
@@ -355,10 +660,24 @@ listen<Dispositivo[]>("dispositivos", ({ payload }) => {
   dispositivos = payload;
   pintarDispositivos();
 });
+listen<string[]>("anadir", ({ payload }) => anadir(payload));
 
 const ini = await invoke<Inicio>("inicio");
-equipo = ini.yo.equipo;
-pintarAlias(ini.yo.alias);
-pintarDestino(ini.carpeta);
+ajustes = ini.ajustes;
+equipo = ini.equipo;
 dispositivos = ini.dispositivos;
-pintarSalida();
+if (!ini.escritorio) document.body.classList.add("movil");
+aplicarTema();
+elegirIdioma(ajustes.idioma);
+$("alias").textContent = ajustes.alias;
+version = ini.version;
+repintarTodo();
+anadir(await invoke<string[]>("rutas_iniciales"));
+
+// Buscar actualización al arrancar, sin molestar si no hay red.
+if (ini.escritorio && !import.meta.env.DEV) {
+  setTimeout(async () => {
+    const v = await invoke<string | null>("buscar_actualizacion").catch(() => null);
+    if (v) mostrarActualizacion(v);
+  }, 4000);
+}

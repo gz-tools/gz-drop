@@ -2,7 +2,7 @@
 <html lang="es">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <link rel="icon" href="/gz-drop.svg" />
     <link rel="stylesheet" href="/src/styles.css" />
     <title>GZ Drop</title>
@@ -13,55 +13,71 @@
       <img src="/gz-drop.svg" alt="" class="logo" />
       <div class="marca">
         <h1>GZ Drop</h1>
-        <p>Envía a tus dispositivos de esta red</p>
+        <p data-t="subtitulo"></p>
       </div>
       <div class="yo">
-        <span class="etiqueta">Te ven como</span>
-        <button type="button" id="alias" title="Cambiar cómo te ven los demás"></button>
+        <span class="etiqueta" data-t="te_ven"></span>
+        <button type="button" id="alias" data-tt="cambiar_alias"></button>
         <form id="alias-form" hidden>
-          <input id="alias-input" maxlength="40" autocomplete="off" spellcheck="false" aria-label="Cómo te ven los demás" />
-          <button type="submit">Guardar</button>
+          <input id="alias-input" maxlength="40" autocomplete="off" spellcheck="false" data-tt="cambiar_alias" />
+          <button type="submit" data-t="guardar"></button>
         </form>
+        <button type="button" class="redondo" id="ver-historial" data-tt="historial">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3 4v4h4M12 7.5V12l3 2"/></svg>
+        </button>
+        <button type="button" class="redondo" id="ver-ajustes" data-tt="ajustes">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+        </button>
       </div>
     </header>
+
+    <div id="actualizacion" class="franja" hidden>
+      <span id="act-texto"></span>
+      <button type="button" id="act-si" data-t="act_instalar"></button>
+    </div>
 
     <main>
       <section id="salida" aria-labelledby="salida-titulo">
         <div class="cabeza">
-          <h2 id="salida-titulo">Qué enviar</h2>
-          <button type="button" class="quieto" id="vaciar" hidden>Vaciar</button>
+          <h2 id="salida-titulo" data-t="que_enviar"></h2>
+          <button type="button" class="quieto" id="vaciar" data-t="vaciar" hidden></button>
         </div>
         <div id="zona">
           <div id="zona-vacia">
             <svg viewBox="0 0 48 48" aria-hidden="true" class="gota"><path d="M24 4C24 4 10 21 10 30a14 14 0 0 0 28 0C38 21 24 4 24 4Z" /><path d="M24 20v15m-6-6 6 6 6-6" class="flecha" /></svg>
-            <p><b>Suelta aquí archivos o carpetas</b></p>
-            <p class="flojo">o elígelos</p>
+            <p><b data-t="suelta"></b></p>
+            <p class="flojo" data-t="o_elige"></p>
           </div>
           <ul id="lista"></ul>
           <div class="botones">
-            <button type="button" id="mas-archivos">Archivos</button>
-            <button type="button" id="mas-carpeta">Carpeta</button>
+            <button type="button" id="mas-archivos" data-t="archivos_btn"></button>
+            <button type="button" id="mas-carpeta" data-t="carpeta_btn"></button>
+            <button type="button" id="mas-texto" data-t="texto_btn"></button>
+            <button type="button" id="mas-portapapeles" data-t="portapapeles_btn"></button>
           </div>
         </div>
-        <p id="resumen" class="flojo"></p>
+        <div class="pie-salida">
+          <p id="resumen" class="flojo"></p>
+          <button type="button" class="quieto" id="por-enlace" data-t="enlace_btn" hidden></button>
+        </div>
       </section>
 
       <section id="cerca" aria-labelledby="cerca-titulo">
         <div class="cabeza">
-          <h2 id="cerca-titulo">Cerca de ti</h2>
-          <span class="buscando" aria-hidden="true"><i></i>Buscando</span>
+          <h2 id="cerca-titulo" data-t="cerca"></h2>
+          <span class="buscando" aria-hidden="true"><i></i><span data-t="buscando"></span></span>
         </div>
         <ul id="dispositivos"></ul>
         <div id="nadie">
-          <p><b>Todavía no hay nadie</b></p>
-          <p class="flojo">Abre GZ Drop en el otro dispositivo, conectado a la misma red.</p>
+          <p><b data-t="nadie"></b></p>
+          <p class="flojo" data-t="nadie_detalle"></p>
         </div>
-        <p id="pista" class="pista" hidden>Primero elige qué enviar.</p>
+        <p id="pista" class="pista" hidden></p>
         <details id="por-ip">
-          <summary>¿No aparece? Búscalo por su IP</summary>
+          <summary data-t="por_ip"></summary>
           <form id="ip-form">
-            <input id="ip" inputmode="decimal" placeholder="192.168.1.20" autocomplete="off" aria-label="IP del otro dispositivo" />
-            <button type="submit">Buscar</button>
+            <input id="ip" inputmode="decimal" placeholder="192.168.1.20" autocomplete="off" aria-label="IP" />
+            <button type="submit" data-t="buscar"></button>
           </form>
           <p id="ip-aviso" class="flojo" aria-live="polite"></p>
         </details>
@@ -69,26 +85,140 @@
 
       <section id="transferencias" hidden aria-labelledby="trans-titulo">
         <div class="cabeza">
-          <h2 id="trans-titulo">Envíos</h2>
-          <button type="button" class="quieto" id="limpiar">Quitar los terminados</button>
+          <h2 id="trans-titulo" data-t="envios"></h2>
+          <button type="button" class="quieto" id="limpiar" data-t="quitar_terminados"></button>
         </div>
         <ul id="filas"></ul>
       </section>
     </main>
 
     <footer>
-      <span class="flojo">Lo que recibas se guarda en</span>
-      <button type="button" class="quieto" id="destino" title="Cambiar la carpeta"></button>
-      <button type="button" class="quieto" id="abrir">Abrir carpeta</button>
+      <span class="flojo" data-t="se_guarda"></span>
+      <button type="button" class="quieto" id="destino"></button>
+      <button type="button" class="quieto" id="abrir" data-t="abrir_carpeta"></button>
     </footer>
 
+    <!-- Alguien quiere enviarme -->
     <dialog id="solicitud" aria-labelledby="sol-titulo">
       <h2 id="sol-titulo"></h2>
       <p id="sol-detalle" class="flojo"></p>
-      <ul id="sol-archivos"></ul>
+      <ul id="sol-archivos" class="lista-dialogo"></ul>
       <div class="acciones">
-        <button type="button" class="quieto" id="sol-no">Rechazar</button>
-        <button type="button" class="si" id="sol-si">Aceptar</button>
+        <button type="button" class="quieto" id="sol-no" data-t="rechazar"></button>
+        <button type="button" class="si" id="sol-si" data-t="aceptar"></button>
+      </div>
+    </dialog>
+
+    <!-- Me han enviado un texto -->
+    <dialog id="texto-recibido" aria-labelledby="tr-titulo">
+      <h2 id="tr-titulo"></h2>
+      <pre id="tr-texto"></pre>
+      <p id="tr-copiado" class="flojo" data-t="ya_copiado" hidden></p>
+      <div class="acciones">
+        <button type="button" class="quieto" id="tr-cerrar" data-t="cerrar"></button>
+        <button type="button" class="si" id="tr-copiar" data-t="copiar"></button>
+      </div>
+    </dialog>
+
+    <!-- Escribir un texto -->
+    <dialog id="escribir" aria-labelledby="es-titulo">
+      <h2 id="es-titulo" data-t="texto_titulo"></h2>
+      <textarea id="es-texto" rows="7" data-tp="texto_ph"></textarea>
+      <div class="acciones">
+        <button type="button" class="quieto" id="es-cancelar" data-t="cancelar"></button>
+        <button type="button" class="si" id="es-listo" data-t="texto_listo"></button>
+      </div>
+    </dialog>
+
+    <!-- PIN -->
+    <dialog id="pedir-pin" aria-labelledby="pin-titulo">
+      <h2 id="pin-titulo" data-t="pin_titulo"></h2>
+      <p id="pin-detalle" class="flojo"></p>
+      <form id="pin-form">
+        <input id="pin-input" autocomplete="off" data-tp="pin_ph" maxlength="32" />
+        <div class="acciones">
+          <button type="button" class="quieto" id="pin-cancelar" data-t="cancelar"></button>
+          <button type="submit" class="si" data-t="probar"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Enlace -->
+    <dialog id="enlace" aria-labelledby="en-titulo">
+      <h2 id="en-titulo" data-t="enlace_titulo"></h2>
+      <p class="flojo" data-t="enlace_detalle"></p>
+      <div id="en-qr"></div>
+      <div class="url">
+        <code id="en-url"></code>
+        <button type="button" id="en-copiar" data-t="copiar"></button>
+      </div>
+      <p id="en-descargas" class="flojo"></p>
+      <div class="acciones">
+        <button type="button" class="si" id="en-parar" data-t="dejar_compartir"></button>
+      </div>
+    </dialog>
+
+    <!-- Historial -->
+    <dialog id="historial" class="panel" aria-labelledby="hi-titulo">
+      <div class="cabeza">
+        <h2 id="hi-titulo" data-t="historial"></h2>
+        <button type="button" class="quieto" id="hi-cerrar" data-t="cerrar"></button>
+      </div>
+      <ul id="hi-lista"></ul>
+      <p id="hi-vacio" class="flojo" data-t="sin_historial"></p>
+      <div class="acciones">
+        <button type="button" class="quieto peligro" id="hi-borrar" data-t="borrar_historial"></button>
+      </div>
+    </dialog>
+
+    <!-- Ajustes -->
+    <dialog id="ajustes" class="panel" aria-labelledby="aj-titulo">
+      <div class="cabeza">
+        <h2 id="aj-titulo" data-t="ajustes"></h2>
+        <button type="button" class="quieto" id="aj-cerrar" data-t="cerrar"></button>
+      </div>
+
+      <h3 data-t="aj_general"></h3>
+      <label class="fila-ajuste"><span data-t="aj_tema"></span>
+        <select id="aj-tema">
+          <option value="sistema" data-t="tema_sistema"></option>
+          <option value="claro" data-t="tema_claro"></option>
+          <option value="oscuro" data-t="tema_oscuro"></option>
+        </select>
+      </label>
+      <label class="fila-ajuste"><span data-t="aj_idioma"></span>
+        <select id="aj-idioma">
+          <option value="auto" data-t="idioma_auto"></option>
+          <option value="es">Español</option>
+          <option value="en">English</option>
+        </select>
+      </label>
+
+      <h3 data-t="aj_recibir"></h3>
+      <fieldset class="opciones" id="aj-recepcion">
+        <label><input type="radio" name="recepcion" value="preguntar" /> <span data-t="rec_preguntar"></span></label>
+        <label><input type="radio" name="recepcion" value="favoritos" /> <span data-t="rec_favoritos"></span></label>
+        <label><input type="radio" name="recepcion" value="todos" /> <span data-t="rec_todos"></span></label>
+      </fieldset>
+      <label class="fila-ajuste"><span><span data-t="aj_pin"></span><small class="flojo" data-t="aj_pin_ayuda"></small></span>
+        <input id="aj-pin" autocomplete="off" maxlength="32" data-tp="aj_pin_ph" />
+      </label>
+      <label class="check"><input type="checkbox" id="aj-copiar" /> <span data-t="aj_copiar"></span></label>
+
+      <h3 data-t="aj_favoritos"></h3>
+      <ul id="aj-favoritos"></ul>
+      <p id="aj-sin-favoritos" class="flojo" data-t="aj_sin_favoritos"></p>
+
+      <h3 data-t="aj_sistema"></h3>
+      <label class="check solo-escritorio"><input type="checkbox" id="aj-bandeja" /> <span data-t="aj_bandeja"></span></label>
+      <label class="check solo-escritorio"><input type="checkbox" id="aj-inicio" /> <span data-t="aj_inicio"></span></label>
+      <label class="check"><input type="checkbox" id="aj-localsend" /> <span data-t="aj_localsend"></span></label>
+
+      <div class="version">
+        <span id="aj-version" class="flojo"></span>
+        <button type="button" class="quieto solo-escritorio" id="aj-act" data-t="aj_buscar_act"></button>
+        <span id="aj-act-estado" class="flojo" aria-live="polite"></span>
+        <button type="button" class="quieto peligro solo-escritorio" id="aj-salir" data-t="aj_salir"></button>
       </div>
     </dialog>
   </body>
