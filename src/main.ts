@@ -10,7 +10,7 @@ interface Dispositivo { id: string; alias: string; tipo: Tipo; ip: string; puert
 interface Favorito { id: string; alias: string; huella: string }
 interface Ajustes {
   alias: string; carpeta: string; tema: string; idioma: string; recepcion: "preguntar" | "favoritos" | "todos";
-  pin: string; favoritos: Favorito[]; bandeja: boolean; copiar_textos: boolean; localsend: boolean;
+  pin: string; favoritos: Favorito[]; bandeja: boolean; copiar_textos: boolean; localsend: boolean; segundo_plano: boolean;
 }
 interface Inicio { tipo: Tipo; equipo: string; ajustes: Ajustes; dispositivos: Dispositivo[]; escritorio: boolean; version: string }
 interface Medida { ruta: string; nombre: string; carpeta: boolean; archivos: number; tamano: number }
@@ -636,14 +636,30 @@ dialogo.oncancel = (e) => {
   responder(false);
 };
 
-listen<Solicitud>("solicitud", ({ payload }) => {
-  if (payload.aceptada) {
-    filaEntrante(payload);
+function nuevaSolicitud(s: Solicitud) {
+  if (s.aceptada) {
+    if (!filas.has(`r${s.id}`)) filaEntrante(s);
     return;
   }
-  cola.push(payload);
+  if (cola.some((x) => x.id === s.id)) return;
+  cola.push(s);
   if (cola.length === 1) mostrarSolicitud();
+}
+listen<Solicitud>("solicitud", ({ payload }) => nuevaSolicitud(payload));
+
+// Android: contestada desde la notificación (Aceptar o Rechazar sin abrir la app).
+listen<{ id: string; aceptar: boolean }>("respondida", ({ payload }) => {
+  const s = cola.find((x) => x.id === payload.id);
+  if (s && payload.aceptar) filaEntrante(s);
+  quitarSolicitud(payload.id);
 });
+
+// Las que llegaron con la app en segundo plano y siguen sin contestar; y fuera las ya contestadas.
+async function recogerPendientes() {
+  const p = await invoke<Solicitud[]>("pendientes").catch(() => [] as Solicitud[]);
+  for (const s of [...cola]) if (!p.some((x) => x.id === s.id)) quitarSolicitud(s.id);
+  p.forEach(nuevaSolicitud);
+}
 
 // ---------- Me han enviado un texto ----------
 
@@ -744,6 +760,8 @@ $("ver-ajustes").onclick = async () => {
   $<HTMLInputElement>("aj-copiar").checked = ajustes.copiar_textos;
   $<HTMLInputElement>("aj-bandeja").checked = ajustes.bandeja;
   $<HTMLInputElement>("aj-localsend").checked = ajustes.localsend;
+  $<HTMLInputElement>("aj-segundo").checked = ajustes.segundo_plano;
+  pintarAhorro();
   $("aj-act-estado").textContent = "";
   pintarFavoritos();
   dAj.showModal();
@@ -761,6 +779,16 @@ $<HTMLInputElement>("aj-pin").onchange = (e) => cambiar({ pin: (e.target as HTML
 $<HTMLInputElement>("aj-copiar").onchange = (e) => cambiar({ copiar_textos: (e.target as HTMLInputElement).checked });
 $<HTMLInputElement>("aj-bandeja").onchange = (e) => cambiar({ bandeja: (e.target as HTMLInputElement).checked });
 $<HTMLInputElement>("aj-localsend").onchange = (e) => cambiar({ localsend: (e.target as HTMLInputElement).checked });
+$<HTMLInputElement>("aj-segundo").onchange = async (e) => {
+  await cambiar({ segundo_plano: (e.target as HTMLInputElement).checked });
+  pintarAhorro();
+};
+// Android: si el ahorro de batería puede dormir la app, se ofrece quitarlo.
+async function pintarAhorro() {
+  const sin = await invoke<boolean | null>("sin_ahorro").catch(() => null);
+  $("aj-ahorro").hidden = sin !== false || !ajustes.segundo_plano;
+}
+$("aj-ahorro-btn").onclick = () => invoke("pedir_sin_ahorro");
 $<HTMLInputElement>("aj-inicio").onchange = async (e) => {
   const c = e.target as HTMLInputElement;
   c.checked = await invoke<boolean>("iniciar_con_sistema", { si: c.checked }).catch(() => !c.checked);
@@ -895,8 +923,12 @@ async function recogerCompartidos() {
 }
 if (!ini.escritorio) {
   recogerCompartidos();
+  recogerPendientes();
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") recogerCompartidos();
+    if (document.visibilityState !== "visible") return;
+    recogerCompartidos();
+    recogerPendientes();
+    if (dAj.open) pintarAhorro();
   });
 }
 

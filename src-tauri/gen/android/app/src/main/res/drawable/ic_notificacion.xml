@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- La golondrina del icono en silueta, con el ojo hueco: las notificaciones son de un color. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="400"
+    android:viewportHeight="400">
+    <group android:translateX="-27" android:translateY="-63">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M214,300 L40,372 L132,350 L58,432 L246,336Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M196,350C254,412 362,398 380,262L290,300Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M370,150 L414,168 L370,184Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M374,184c0,-52 -38,-90 -90,-90 -48,0 -82,34 -92,82 -12,56 -38,100 -80,142 42,30 96,38 144,24 72,-22 118,-86 118,-158Z M276,160a24,24 0,1 0,48 0a24,24 0,1 0,-48 0Z" />
+    </group>
+</vector>

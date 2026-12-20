@@ -47,6 +47,8 @@ pub struct Ajustes {
     pub copiar_textos: bool,
     /// Compartir también con quien tiene LocalSend.
     pub localsend: bool,
+    /// Android: seguir recibiendo con la app cerrada (servicio con notificación fija).
+    pub segundo_plano: bool,
 }
 
 impl Default for Ajustes {
@@ -63,6 +65,7 @@ impl Default for Ajustes {
             bandeja: true,
             copiar_textos: false,
             localsend: true,
+            segundo_plano: false,
         }
     }
 }
@@ -92,6 +95,16 @@ fn sys_locale_es() -> bool {
         use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
         // Idioma principal: los 10 bits bajos. 0x0a = español.
         return unsafe { GetUserDefaultUILanguage() } & 0x3ff == 0x0a;
+    }
+    // Android no pone LANG: el idioma está en las propiedades del sistema.
+    #[cfg(target_os = "android")]
+    for k in ["persist.sys.locale", "ro.product.locale"] {
+        if let Ok(o) = std::process::Command::new("getprop").arg(k).output() {
+            let l = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !l.is_empty() {
+                return l.starts_with("es");
+            }
+        }
     }
     #[allow(unreachable_code)]
     true
@@ -136,4 +149,17 @@ pub fn escribir<T: Serialize>(ruta: &Path, v: &T) {
 
 pub fn ahora() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::Ajustes;
+
+    #[test]
+    fn segundo_plano_desactivado_por_defecto() {
+        assert!(!Ajustes::default().segundo_plano);
+        // Ajustes de una versión anterior, sin el campo: también desactivado.
+        let viejos: Ajustes = serde_json::from_str(r#"{"alias":"Móvil","recepcion":"todos"}"#).unwrap();
+        assert!(!viejos.segundo_plano);
+    }
 }

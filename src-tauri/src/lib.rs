@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
+#[cfg(not(target_os = "android"))]
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
@@ -58,6 +59,9 @@ struct Estado {
     receptor: Arc<Receptor>,
     localsend: Mutex<Option<Arc<localsend::LocalSend>>>,
     solicitudes: Mutex<HashMap<String, oneshot::Sender<Veredicto>>>,
+    /// Las mismas solicitudes, como se enseñan: si llegan con la app en segundo plano, la
+    /// interfaz las pide al volver.
+    pendientes: Mutex<HashMap<String, SolicitudUi>>,
     envios: Mutex<HashMap<u64, JoinHandle<()>>>,
     en_curso: Mutex<HashMap<String, EnCurso>>,
     siguiente: AtomicU64,
@@ -328,14 +332,42 @@ fn ventana_delante(app: &AppHandle) -> bool {
 }
 
 fn notificar(app: &AppHandle, titulo: &str, cuerpo: &str) {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        if !android::delante() {
+            android::aviso(titulo, cuerpo);
+        }
+    }
+    #[cfg(not(target_os = "android"))]
     if !ventana_delante(app) {
         let _ = app.notification().builder().title(titulo).body(cuerpo).show();
+    }
+}
+
+/// Android: lo que dice la notificación fija y cuánto se mantiene despierta la CPU durante una
+/// transferencia (con la pantalla apagada, sin esto se para).
+#[cfg(target_os = "android")]
+fn en_segundo_plano(a: &Ajustes, titulo: &str, fase: &str, bytes: u64, total: u64) {
+    match fase {
+        "enviando" | "recibiendo" => android::progreso(titulo, bytes, total),
+        "conectando" | "esperando" | "solicitud" => android::despertar(120_000),
+        _ => {
+            android::despertar(5_000);
+            android::reposo(a.ingles(), &a.alias);
+        }
     }
 }
 
 /// Rutas que existen entre los argumentos (las que pasa «Enviar con GZ Drop»).
 fn rutas_de_argumentos(args: &[String]) -> Vec<String> {
     args.iter().skip(1).filter(|a| !a.starts_with("--") && std::path::Path::new(a).exists()).cloned().collect()
+}
+
+/// Android: arranca o para el servicio de recepción en segundo plano según los ajustes.
+#[cfg(target_os = "android")]
+fn servicio_android(a: &Ajustes) {
+    android::servicio(a.segundo_plano, a.ingles(), &a.alias);
 }
 
 // ---------- Órdenes ----------
@@ -368,6 +400,8 @@ async fn cambiar_alias(st: Est<'_>, alias: String) -> Result<String, String> {
     st.guardar();
     let nuevo = alias.clone();
     st.desc.actualizar(move |a| a.alias = nuevo).await;
+    #[cfg(target_os = "android")]
+    servicio_android(&st.ajustes());
     if let Some(ls) = st.localsend() {
         ls.cambiar_alias(&alias);
     }
@@ -383,6 +417,7 @@ struct CambioAjustes {
     bandeja: Option<bool>,
     copiar_textos: Option<bool>,
     localsend: Option<bool>,
+    segundo_plano: Option<bool>,
 }
 
 #[tauri::command]
@@ -410,7 +445,12 @@ fn cambiar_ajustes(app: AppHandle, st: Est, cambio: CambioAjustes) -> Ajustes {
         if let Some(v) = cambio.localsend {
             a.localsend = v;
         }
+        if let Some(v) = cambio.segundo_plano {
+            a.segundo_plano = v;
+        }
     }
+    #[cfg(target_os = "android")]
+    servicio_android(&st.ajustes());
     st.guardar();
     if let Some(ls) = st.localsend() {
         ls.activar(st.ajustes().localsend);
@@ -588,7 +628,11 @@ async fn enviar(
 
     let emitir = {
         let app = app.clone();
+        #[cfg(target_os = "android")]
+        let (aj, titulo) = (a.clone(), if a.ingles() { format!("Sending to {}", d.alias) } else { format!("Enviando a {}", d.alias) });
         move |fase: &'static str, bytes: u64, total: u64, mensaje: Option<String>| {
+            #[cfg(target_os = "android")]
+            en_segundo_plano(&aj, &titulo, fase, bytes, total);
             let _ = app.emit("envio", EventoEnvio { id, fase, bytes, total, mensaje });
         }
     };
@@ -663,19 +707,75 @@ fn cancelar(app: AppHandle, st: Est, id: u64) {
     if let Some(t) = t {
         t.abort();
         st.apuntar(&format!("s{id}"), "cancelado", None, None);
+        #[cfg(target_os = "android")]
+        en_segundo_plano(&st.ajustes(), "", "cancelado", 0, 0);
         let _ = app.emit("envio", EventoEnvio { id, fase: "cancelado", bytes: 0, total: 0, mensaje: None });
     }
 }
 
 #[tauri::command]
 fn responder(st: Est, id: String, aceptar: bool) {
-    let tx = st.solicitudes.lock().unwrap().remove(&id);
-    if let Some(tx) = tx {
-        let _ = tx.send(if aceptar { Veredicto::Aceptar } else { Veredicto::Rechazar });
-        if !aceptar {
-            st.apuntar(&format!("r{id}"), "rechazado", None, None);
-        }
+    responder_a(&st, &id, aceptar);
+}
+
+/// Tamaño para las notificaciones: «3,2 MB» (en inglés, «3.2 MB»).
+fn tamano_legible(b: u64, ingles: bool) -> String {
+    let (v, u) = match b {
+        b if b >= 1 << 30 => (b as f64 / (1u64 << 30) as f64, "GB"),
+        b if b >= 1 << 20 => (b as f64 / (1u64 << 20) as f64, "MB"),
+        b if b >= 1 << 10 => (b as f64 / 1024.0, "KB"),
+        b => return format!("{b} B"),
+    };
+    let s = format!("{v:.1} {u}");
+    if ingles { s } else { s.replace('.', ",") }
+}
+
+/// Contesta a una solicitud pendiente. false si ya no lo estaba.
+fn responder_a(st: &Estado, id: &str, aceptar: bool) -> bool {
+    st.pendientes.lock().unwrap().remove(id);
+    #[cfg(target_os = "android")]
+    android::quitar_solicitud(id);
+    let Some(tx) = st.solicitudes.lock().unwrap().remove(id) else { return false };
+    let _ = tx.send(if aceptar { Veredicto::Aceptar } else { Veredicto::Rechazar });
+    if !aceptar {
+        st.apuntar(&format!("r{id}"), "rechazado", None, None);
     }
+    true
+}
+
+/// Aceptar o Rechazar desde la notificación (Android): la interfaz se entera con "respondida".
+#[cfg(target_os = "android")]
+pub(crate) fn responder_desde_aviso(app: &AppHandle, id: &str, aceptar: bool) {
+    let st = app.state::<Arc<Estado>>();
+    if responder_a(&st, id, aceptar) {
+        #[derive(Serialize, Clone)]
+        struct Respondida<'a> {
+            id: &'a str,
+            aceptar: bool,
+        }
+        let _ = app.emit("respondida", Respondida { id, aceptar });
+    }
+}
+
+/// Solicitudes sin contestar (llegaron con la app en segundo plano).
+#[tauri::command]
+fn pendientes(st: Est) -> Vec<SolicitudUi> {
+    st.pendientes.lock().unwrap().values().cloned().collect()
+}
+
+/// Android: si el sistema dejará la app despierta (sin ahorro de batería). En escritorio, null.
+#[tauri::command]
+fn sin_ahorro() -> Option<bool> {
+    #[cfg(target_os = "android")]
+    return Some(android::sin_ahorro());
+    #[cfg(not(target_os = "android"))]
+    None
+}
+
+#[tauri::command]
+fn pedir_sin_ahorro() {
+    #[cfg(target_os = "android")]
+    android::pedir_sin_ahorro();
 }
 
 /// Pregunta a una IP concreta, para redes donde el descubrimiento automático no llega.
@@ -836,6 +936,8 @@ struct Entrante {
 fn atender_solicitud(app: &AppHandle, estado: &Estado, id: String, s: Entrante) {
     let a = estado.ajustes();
     let ingles = a.ingles();
+    #[cfg(target_os = "android")]
+    en_segundo_plano(&a, "", "solicitud", 0, 0);
     if !a.pin.is_empty() && s.pin.as_deref() != Some(a.pin.as_str()) {
         let _ = s.responder.send(Veredicto::PinIncorrecto);
         return;
@@ -888,23 +990,46 @@ fn atender_solicitud(app: &AppHandle, estado: &Estado, id: String, s: Entrante) 
         let _ = s.responder.send(Veredicto::Aceptar);
     } else {
         estado.solicitudes.lock().unwrap().insert(id.clone(), s.responder);
+        estado.pendientes.lock().unwrap().insert(id.clone(), ui.clone());
         let cuerpo = match (ingles, ui.n) {
-            (false, 1) => "Quiere enviarte un archivo".to_string(),
-            (false, n) => format!("Quiere enviarte {n} archivos"),
-            (true, 1) => "Wants to send you a file".to_string(),
-            (true, n) => format!("Wants to send you {n} files"),
+            (false, 1) => format!("Quiere enviarte un archivo ({})", tamano_legible(ui.total, ingles)),
+            (false, n) => format!("Quiere enviarte {n} archivos ({})", tamano_legible(ui.total, ingles)),
+            (true, 1) => format!("Wants to send you a file ({})", tamano_legible(ui.total, ingles)),
+            (true, n) => format!("Wants to send you {n} files ({})", tamano_legible(ui.total, ingles)),
         };
+        // En Android, con botones para contestar sin abrir la app.
+        #[cfg(target_os = "android")]
+        if !android::delante() {
+            android::solicitud(&id, &ui.de, &cuerpo, ingles);
+        }
+        #[cfg(not(target_os = "android"))]
         notificar(app, &ui.de, &cuerpo);
     }
     let _ = app.emit("solicitud", ui);
 }
 
-fn progreso_recepcion(app: &AppHandle, id: String, bytes: u64, total: u64) {
+fn progreso_recepcion(app: &AppHandle, estado: &Estado, id: String, bytes: u64, total: u64) {
+    #[cfg(target_os = "android")]
+    {
+        let a = estado.ajustes();
+        let de = estado.en_curso.lock().unwrap().get(&format!("r{id}")).map(|c| c.dispositivo.clone()).unwrap_or_default();
+        let titulo = if a.ingles() { format!("Receiving from {de}") } else { format!("Recibiendo de {de}") };
+        en_segundo_plano(&a, &titulo, "recibiendo", bytes, total);
+    }
+    let _ = estado;
     let _ = app.emit("recepcion", EventoRecibo { id, fase: "recibiendo", bytes, total, mensaje: None });
 }
 
 fn fin_recepcion(app: &AppHandle, estado: &Estado, id: String, resultado: Result<u64, String>) {
     let pendiente = estado.solicitudes.lock().unwrap().remove(&id).is_some();
+    estado.pendientes.lock().unwrap().remove(&id);
+    #[cfg(target_os = "android")]
+    {
+        if pendiente {
+            android::quitar_solicitud(&id);
+        }
+        en_segundo_plano(&estado.ajustes(), "", "fin", 0, 0);
+    }
     let clave = format!("r{id}");
     let Some(de) = estado.en_curso.lock().unwrap().get(&clave).map(|c| c.dispositivo.clone()) else {
         // Textos y rechazos ya apuntados.
@@ -951,7 +1076,7 @@ fn atender_recepcion(app: AppHandle, estado: Arc<Estado>, mut eventos: tokio::sy
                     };
                     atender_solicitud(&app, &estado, s.id.to_string(), e);
                 }
-                EventoRecepcion::Progreso { id, bytes, total } => progreso_recepcion(&app, id.to_string(), bytes, total),
+                EventoRecepcion::Progreso { id, bytes, total } => progreso_recepcion(&app, &estado, id.to_string(), bytes, total),
                 EventoRecepcion::Terminado { id, resultado } => {
                     fin_recepcion(&app, &estado, id.to_string(), resultado.map(|r| r.bytes_recibidos))
                 }
@@ -1073,6 +1198,7 @@ pub fn run() {
                 receptor,
                 localsend: Mutex::new(None),
                 solicitudes: Mutex::new(HashMap::new()),
+                pendientes: Mutex::new(HashMap::new()),
                 envios: Mutex::new(HashMap::new()),
                 en_curso: Mutex::new(HashMap::new()),
                 siguiente: AtomicU64::new(1),
@@ -1082,6 +1208,11 @@ pub fn run() {
             });
             estado.guardar();
             app.manage(estado.clone());
+            #[cfg(target_os = "android")]
+            {
+                android::preparar(&handle);
+                servicio_android(&estado.ajustes());
+            }
 
             // LocalSend: su propio descubrimiento y servidor, en paralelo al de GZ Drop.
             {
@@ -1165,6 +1296,9 @@ pub fn run() {
             enviar,
             cancelar,
             responder,
+            pendientes,
+            sin_ahorro,
+            pedir_sin_ahorro,
             sondear,
             copiar,
             portapapeles,
@@ -1177,6 +1311,30 @@ pub fn run() {
             avisar_actualizacion,
             salir
         ])
-        .run(tauri::generate_context!())
-        .expect("no se pudo arrancar GZ Drop");
+        .build(tauri::generate_context!())
+        .expect("no se pudo arrancar GZ Drop")
+        .run(|app, evento| {
+            #[cfg(target_os = "android")]
+            match &evento {
+                // Al quitar la app de recientes se cierra su ventana. Con la recepción en segundo
+                // plano el proceso sigue (el servicio lo mantiene) y se sigue recibiendo.
+                tauri::RunEvent::ExitRequested { code: None, api, .. } => {
+                    if app.state::<Arc<Estado>>().ajustes().segundo_plano {
+                        api.prevent_exit();
+                    }
+                }
+                // Y al volver a abrirla, Android da una actividad nueva: se le pone la ventana.
+                tauri::RunEvent::ActivityRequested { activity_id, .. } => {
+                    if let Some(c) = app.config().app.windows.first() {
+                        if let Ok(b) = tauri::WebviewWindowBuilder::from_config(app, c) {
+                            if let Err(e) = b.activity_id(*activity_id).build() {
+                                eprintln!("no se pudo abrir la ventana: {e}");
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let _ = (app, evento);
+        });
 }

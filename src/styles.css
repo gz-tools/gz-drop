@@ -326,6 +326,11 @@ pre#tr-texto { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; ba
 #en-descargas { margin: 10px 0 14px; }
 
 .movil .solo-escritorio { display: none !important; }
+body:not(.movil) .solo-movil { display: none !important; }
+.check small { display: block; font-weight: 400; font-size: 13px; margin-top: 2px; }
+.ahorro { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 0 12px; font-size: 14px; }
+.ahorro[hidden] { display: none; }
+.ahorro button { flex: none; }
 
 @media (max-width: 820px) {
   main { grid-template-columns: minmax(0, 1fr); }

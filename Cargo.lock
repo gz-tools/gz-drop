@@ -1668,6 +1668,7 @@ dependencies = [
  "hyper-util",
  "if-addrs",
  "jni 0.21.1",
+ "ndk-context",
  "qrcode",
  "rand 0.8.8",
  "rustls",

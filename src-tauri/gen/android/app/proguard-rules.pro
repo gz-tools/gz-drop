@@ -21,3 +21,7 @@
 #-renamesourcefileattribute SourceFile
 # Rust llama por JNI a tomarCompartidos(): que R8 no la quite ni la renombre.
 -keep class dev.gontzi.gzdrop.MainActivity { public *; }
+
+# Recibir en segundo plano: Rust llama a Avisos por JNI y Kotlin a responderSolicitud (nativa).
+-keep class dev.gontzi.gzdrop.Avisos { *; }
+-keep class dev.gontzi.gzdrop.AvisosKt { *; }

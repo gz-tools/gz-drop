@@ -312,3 +312,160 @@ pub async fn actualizar(app: &AppHandle, progreso: impl Fn(u64, u64)) -> Result<
         Err("permiso".into())
     }
 }
+
+// ---------- Recibir en segundo plano ----------
+//
+// Un servicio en primer plano (Avisos.kt) mantiene vivo el proceso, y con él el receptor, aunque
+// la app no esté delante o se quite de recientes. Se le habla con el contexto de la aplicación
+// que guarda ndk-context, que sirve desde cualquier hilo y aunque no haya actividad.
+
+use jni::objects::JClass;
+use jni::sys::jboolean;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+/// Para que las respuestas desde las notificaciones lleguen a la app.
+pub fn preparar(app: &AppHandle) {
+    let _ = APP.set(app.clone());
+}
+
+/// Llama a `Avisos` (Kotlin) con el contexto de la aplicación.
+fn avisos<T: Default>(f: impl FnOnce(&mut JNIEnv, &JObject, &JClass) -> jni::errors::Result<T>) -> T {
+    let ctx = ndk_context::android_context();
+    // SAFETY: tao guarda en ndk-context la máquina virtual y una referencia global al contexto
+    // de la aplicación, que viven tanto como el proceso.
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }) else { return T::default() };
+    let Ok(mut env) = vm.attach_current_thread_permanently() else { return T::default() };
+    let contexto = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let r = env.with_local_frame(16, |env| {
+        // Desde un hilo nativo FindClass no ve las clases de la app: se piden a su cargador.
+        let cargador = env.call_method(&contexto, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+        let nombre = env.new_string("dev.gontzi.gzdrop.Avisos")?;
+        let clase = env
+            .call_method(&cargador, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&nombre)])?
+            .l()?;
+        f(env, &contexto, &JClass::from(clase))
+    });
+    limpiar(&mut env, r).unwrap_or_default()
+}
+
+const CTX: &str = "Landroid/content/Context;";
+const TXT: &str = "Ljava/lang/String;";
+
+fn listo(ingles: bool, alias: &str) -> (String, String) {
+    let texto = if ingles { format!("Waiting for files · Others see you as {alias}") } else { format!("Esperando archivos · Te ven como {alias}") };
+    ("GZ Drop".to_string(), texto)
+}
+
+/// Activa o para el servicio de recepción en segundo plano.
+pub fn servicio(activo: bool, ingles: bool, alias: &str) {
+    let (titulo, texto) = listo(ingles, alias);
+    avisos(|env, ctx, c| {
+        let (t, x) = (env.new_string(titulo)?, env.new_string(texto)?);
+        env.call_static_method(
+            c,
+            "servicio",
+            format!("({CTX}Z{TXT}{TXT})V"),
+            &[JValue::Object(ctx), JValue::Bool(activo as u8), JValue::Object(&t), JValue::Object(&x)],
+        )?;
+        Ok(())
+    })
+}
+
+/// Vuelve a poner «Esperando archivos» en la notificación fija.
+pub fn reposo(ingles: bool, alias: &str) {
+    let (titulo, texto) = listo(ingles, alias);
+    estado(&titulo, &texto);
+    ULTIMO.store(0, Ordering::Relaxed);
+}
+
+fn estado(titulo: &str, texto: &str) {
+    avisos(|env, ctx, c| {
+        let (t, x) = (env.new_string(titulo)?, env.new_string(texto)?);
+        env.call_static_method(c, "estado", format!("({CTX}{TXT}{TXT})V"), &[JValue::Object(ctx), JValue::Object(&t), JValue::Object(&x)])?;
+        Ok(())
+    })
+}
+
+/// Mantiene la CPU despierta un rato: sin esto, con la pantalla apagada la transferencia se para.
+pub fn despertar(ms: i64) {
+    avisos(|env, ctx, c| {
+        env.call_static_method(c, "despertar", format!("({CTX}J)V"), &[JValue::Object(ctx), JValue::Long(ms)])?;
+        Ok(())
+    })
+}
+
+static ULTIMO: AtomicU64 = AtomicU64::new(0);
+
+/// Progreso de una transferencia: renueva el desvelo y lo enseña en la notificación fija.
+/// Como mucho una vez por segundo, que JNI no es gratis.
+pub fn progreso(titulo: &str, bytes: u64, total: u64) {
+    let ahora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let antes = ULTIMO.load(Ordering::Relaxed);
+    if ahora.saturating_sub(antes) < 1000 || ULTIMO.compare_exchange(antes, ahora, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    despertar(60_000);
+    let pct = if total > 0 { bytes.saturating_mul(100) / total } else { 0 };
+    estado(titulo, &format!("{pct} %"));
+}
+
+/// La app está delante (entonces avisa ella y sobran las notificaciones).
+pub fn delante() -> bool {
+    avisos(|env, _, c| env.call_static_method(c, "getDelante", "()Z", &[])?.z())
+}
+
+/// Notificación normal.
+pub fn aviso(titulo: &str, texto: &str) {
+    avisos(|env, ctx, c| {
+        let (t, x) = (env.new_string(titulo)?, env.new_string(texto)?);
+        env.call_static_method(c, "aviso", format!("({CTX}{TXT}{TXT})V"), &[JValue::Object(ctx), JValue::Object(&t), JValue::Object(&x)])?;
+        Ok(())
+    })
+}
+
+/// Notificación de una solicitud con los botones Aceptar y Rechazar.
+pub fn solicitud(id: &str, titulo: &str, texto: &str, ingles: bool) {
+    let (si, no) = if ingles { ("Accept", "Decline") } else { ("Aceptar", "Rechazar") };
+    avisos(|env, ctx, c| {
+        let (i, t, x, s, n) = (env.new_string(id)?, env.new_string(titulo)?, env.new_string(texto)?, env.new_string(si)?, env.new_string(no)?);
+        env.call_static_method(
+            c,
+            "solicitud",
+            format!("({CTX}{TXT}{TXT}{TXT}{TXT}{TXT})V"),
+            &[JValue::Object(ctx), JValue::Object(&i), JValue::Object(&t), JValue::Object(&x), JValue::Object(&s), JValue::Object(&n)],
+        )?;
+        Ok(())
+    })
+}
+
+pub fn quitar_solicitud(id: &str) {
+    avisos(|env, ctx, c| {
+        let i = env.new_string(id)?;
+        env.call_static_method(c, "quitarSolicitud", format!("({CTX}{TXT})V"), &[JValue::Object(ctx), JValue::Object(&i)])?;
+        Ok(())
+    })
+}
+
+/// Android no va a dormir la app para ahorrar batería.
+pub fn sin_ahorro() -> bool {
+    avisos(|env, ctx, c| env.call_static_method(c, "sinAhorro", format!("({CTX})Z"), &[JValue::Object(ctx)])?.z())
+}
+
+pub fn pedir_sin_ahorro() {
+    avisos(|env, ctx, c| {
+        env.call_static_method(c, "pedirSinAhorro", format!("({CTX})V"), &[JValue::Object(ctx)])?;
+        Ok(())
+    })
+}
+
+/// Botones de la notificación de una solicitud (Avisos.kt → responderSolicitud).
+#[no_mangle]
+pub extern "system" fn Java_dev_gontzi_gzdrop_AvisosKt_responderSolicitud(mut env: JNIEnv, _: JClass, id: JString, aceptar: jboolean) {
+    let Ok(id) = env.get_string(&id).map(String::from) else { return };
+    if let Some(app) = APP.get() {
+        crate::responder_desde_aviso(app, &id, aceptar != 0);
+    }
+}

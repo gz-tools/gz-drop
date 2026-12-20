@@ -187,7 +187,13 @@ npm run publicar -- "Qué cambia"    # compila firmado y sube a GitHub Releases 
   equipos: se pide al abrir la app. Sin él no se ve ni se envía a nadie.
 - Las IP buscadas a mano se vuelven a sondear cada 5 s para que no desaparezcan de la lista en
   redes sin multidifusión.
-- Recibir con la app cerrada o en segundo plano necesitará un servicio en primer plano.
+- **Recibir con la app cerrada** (ajuste desactivado por defecto, para no gastar batería): un servicio en primer plano
+  (`Avisos.kt`, tipo `connectedDevice`) mantiene vivo el proceso con una notificación fija, también
+  con la pantalla apagada o tras quitar la app de recientes; al volver a abrirla se le crea una
+  ventana nueva (`RunEvent::ActivityRequested`). Las solicitudes llegan como notificación con
+  Aceptar y Rechazar, que contestan directamente al motor; si se toca la notificación, la app
+  enseña las que sigan pendientes. Durante una transferencia la CPU se mantiene despierta y la
+  notificación fija enseña el progreso. En ajustes se ofrece quitar el ahorro de batería.
 - Sin bandeja ni inicio con el sistema.
 - Probado en el emulador (Android 17): elegir un archivo, buscar el PC por IP y enviarlo (llega
   idéntico); y la actualización desde una 0.0.9 de prueba: encuentra la 0.1.0, descarga el APK y

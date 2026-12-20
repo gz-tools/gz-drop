@@ -41,6 +41,19 @@ class MainActivity : TauriActivity() {
     if (pedir.isNotEmpty()) requestPermissions(pedir.toTypedArray(), 1)
   }
 
+  // Con la app delante, avisa ella misma; fuera, las notificaciones. Al volver se arranca el
+  // servicio de recepción si estaba pendiente (Android no deja arrancarlo desde segundo plano).
+  override fun onResume() {
+    super.onResume()
+    Avisos.delante = true
+    Avisos.arrancar(this)
+  }
+
+  override fun onPause() {
+    Avisos.delante = false
+    super.onPause()
+  }
+
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)

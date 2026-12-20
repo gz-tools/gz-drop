@@ -642,7 +642,7 @@ impl LocalSend {
         let mut u = s.ultimo_aviso.lock().unwrap();
         if u.elapsed() >= Duration::from_millis(200) {
             *u = Instant::now();
-            crate::progreso_recepcion(&self.app, s.id_ui.clone(), s.bytes.load(Ordering::Relaxed), s.total);
+            crate::progreso_recepcion(&self.app, &self.estado, s.id_ui.clone(), s.bytes.load(Ordering::Relaxed), s.total);
         }
     }
 }
