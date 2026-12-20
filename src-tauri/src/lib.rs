@@ -297,6 +297,7 @@ fn ajustes_iniciales(app: &AppHandle, ruta: &std::path::Path) -> Ajustes {
 
 fn mostrar_ventana(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        #[cfg(desktop)]
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
@@ -448,10 +449,9 @@ async fn iniciar_con_sistema(app: AppHandle, si: Option<bool>) -> Result<bool, S
 
 #[tauri::command]
 async fn elegir_destino(app: AppHandle, st: Est<'_>) -> Result<Option<String>, String> {
-    let Some(p) = app.dialog().file().blocking_pick_folder() else {
+    let Some(p) = pedir_carpeta(&app) else {
         return Ok(None);
     };
-    let p = p.into_path().map_err(|e| e.to_string())?;
     st.ajustes.lock().unwrap().carpeta = p.clone();
     st.receptor.cambiar_carpeta(p.clone());
     st.guardar();
@@ -481,8 +481,18 @@ async fn elegir_archivos(app: AppHandle) -> Vec<String> {
 
 #[tauri::command]
 async fn elegir_carpeta(app: AppHandle) -> Option<String> {
-    let p = app.dialog().file().blocking_pick_folder()?;
-    p.into_path().ok().map(|p| p.to_string_lossy().into_owned())
+    pedir_carpeta(&app).map(|p| p.to_string_lossy().into_owned())
+}
+
+#[cfg(desktop)]
+fn pedir_carpeta(app: &AppHandle) -> Option<PathBuf> {
+    app.dialog().file().blocking_pick_folder()?.into_path().ok()
+}
+
+/// En Android no hay selector de carpetas: se recibe siempre en Descargas.
+#[cfg(mobile)]
+fn pedir_carpeta(_app: &AppHandle) -> Option<PathBuf> {
+    None
 }
 
 /// Tamaño y número de archivos de cada ruta, para la lista de lo que se va a enviar.
