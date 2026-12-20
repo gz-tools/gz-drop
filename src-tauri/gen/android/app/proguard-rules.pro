@@ -19,3 +19,5 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# Rust llama por JNI a tomarCompartidos(): que R8 no la quite ni la renombre.
+-keep class dev.gontzi.gzdrop.MainActivity { public *; }

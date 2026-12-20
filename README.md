@@ -132,7 +132,14 @@ npx tauri build                     # instalador NSIS en Windows; .deb/.rpm/.App
   iniciar con el sistema (arranca minimizada), compatibilidad con LocalSend, buscar actualizaciones.
 - **Escritorio:** se queda en la bandeja al cerrar; "Enviar con GZ Drop" en el menú contextual y en
   "Enviar a" de Windows; abrir la app con archivos (o soltarlos en su icono) los añade a la lista.
-- **Actualizaciones** automáticas desde GitHub Releases, firmadas con la misma clave que GZ Downloader.
+- **Actualizaciones automáticas en todos los sistemas:** busca versión nueva al abrir la app, cada
+  6 horas mientras está abierta (también minimizada en la bandeja; si la ventana no está delante,
+  avisa con una notificación) y con "Buscar actualizaciones" en los ajustes. Un botón la instala:
+  en Windows y Linux se descarga, se instala y la app se reinicia (firmadas con la misma clave que
+  GZ Downloader); en Android se descarga el APK de la release y se abre el instalador del sistema
+  (la primera vez pide permitir que GZ Drop instale apps). Todas leen el mismo `latest.json`.
+- **Android:** enviar archivos elegidos con el selector o compartidos desde cualquier app
+  ("Compartir → GZ Drop", también textos); lo recibido va a `Descargas/GZ Drop`.
 
 ### Probado (20-12-2026, en este equipo)
 
@@ -172,12 +179,19 @@ npm run publicar -- "Qué cambia"    # compila firmado y sube a GitHub Releases 
 - **Firma de actualizaciones:** `~/.tauri/urraca.key`, fuera del repositorio. Sin ella `tauri build`
   funciona igual pero no genera los `.sig`.
 
-### Límites en Android
+### Android
 
-- Elegir archivos: el selector de Android devuelve direcciones `content://`, que el motor aún no
-  sabe leer. Recibir, textos y portapapeles funcionan; enviar archivos desde el móvil, todavía no.
+- El selector y "Compartir" dan direcciones `content://`: se leen por JNI (ContentResolver) y se
+  copian a la caché de la app, que se vacía al abrirla. Se pueden elegir archivos, no carpetas.
+- Android 17 exige el permiso de **red local** (dispositivos cercanos) para hablar con otros
+  equipos: se pide al abrir la app. Sin él no se ve ni se envía a nadie.
+- Las IP buscadas a mano se vuelven a sondear cada 5 s para que no desaparezcan de la lista en
+  redes sin multidifusión.
 - Recibir con la app cerrada o en segundo plano necesitará un servicio en primer plano.
-- Sin bandeja, sin inicio con el sistema, sin actualizaciones automáticas (se instala el APK nuevo).
+- Sin bandeja ni inicio con el sistema.
+- Probado en el emulador (Android 17): elegir un archivo, buscar el PC por IP y enviarlo (llega
+  idéntico); y la actualización desde una 0.0.9 de prueba: encuentra la 0.1.0, descarga el APK y
+  abre el permiso de instalar apps.
 
 ## Icono
 

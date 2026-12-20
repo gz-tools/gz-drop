@@ -3,6 +3,8 @@
 //! El motor hace la red; aquí se guardan los ajustes y el historial, se traducen sus
 //! eventos para la interfaz y se exponen las órdenes que usa `src/main.ts`.
 
+#[cfg(target_os = "android")]
+mod android;
 mod datos;
 mod enlace;
 mod localsend;
@@ -62,6 +64,9 @@ struct Estado {
     enlace: tokio::sync::Mutex<Option<enlace::Enlace>>,
     /// Rutas con las que se abrió la app («Enviar con GZ Drop»), hasta que la interfaz las pida.
     iniciales: Mutex<Vec<String>>,
+    /// IP buscadas a mano: se vuelven a preguntar cada poco para que no caduquen en las redes
+    /// donde no llega la multidifusión (justo donde hace falta buscar por IP).
+    sondeados: Mutex<Vec<IpAddr>>,
 }
 
 impl Estado {
@@ -292,9 +297,21 @@ fn ajustes_iniciales(app: &AppHandle, ruta: &std::path::Path) -> Ajustes {
     if a.carpeta.as_os_str().is_empty() {
         a.carpeta = app.path().download_dir().or_else(|_| app.path().home_dir()).unwrap_or_default().join("GZ Drop");
     }
+    // En Android, download_dir es la carpeta privada de la app (Android/data/…), que casi nadie
+    // encuentra: mejor la carpeta pública de Descargas si se puede escribir en ella.
+    #[cfg(target_os = "android")]
+    if a.carpeta.to_string_lossy().contains("/Android/data/") {
+        let publica = PathBuf::from("/storage/emulated/0/Download/GZ Drop");
+        let prueba = publica.join(".gzdrop-prueba");
+        if std::fs::create_dir_all(&publica).is_ok() && std::fs::write(&prueba, b"").is_ok() {
+            let _ = std::fs::remove_file(&prueba);
+            a.carpeta = publica;
+        }
+    }
     a
 }
 
+#[cfg(desktop)]
 fn mostrar_ventana(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         #[cfg(desktop)]
@@ -469,14 +486,32 @@ fn abrir(app: AppHandle, st: Est, ruta: Option<String>) -> Result<(), String> {
 
 #[tauri::command]
 async fn elegir_archivos(app: AppHandle) -> Vec<String> {
-    app.dialog()
-        .file()
-        .blocking_pick_files()
-        .unwrap_or_default()
+    let elegidos = app.dialog().file().blocking_pick_files().unwrap_or_default();
+    // En Android llegan direcciones content://: se copian a la caché para poder enviarlas.
+    #[cfg(target_os = "android")]
+    {
+        let uris = elegidos.into_iter().map(|f| f.to_string()).collect();
+        return android::copiar(&app, uris).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    elegidos
         .into_iter()
         .filter_map(|f| f.into_path().ok())
         .map(|p| p.to_string_lossy().into_owned())
         .collect()
+}
+
+/// Lo compartido con GZ Drop desde otra app de Android (archivos o un texto).
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn compartidos(app: AppHandle) -> android::Compartido {
+    android::compartidos(&app).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn compartidos() -> serde_json::Value {
+    serde_json::json!({ "rutas": [], "texto": null })
 }
 
 #[tauri::command]
@@ -647,6 +682,12 @@ fn responder(st: Est, id: String, aceptar: bool) {
 #[tauri::command]
 async fn sondear(st: Est<'_>, ip: String) -> Result<(), String> {
     let ip: IpAddr = ip.trim().parse().map_err(|_| "Esa IP no es válida".to_string())?;
+    {
+        let mut s = st.sondeados.lock().unwrap();
+        if !s.contains(&ip) {
+            s.push(ip);
+        }
+    }
     if let Some(ls) = st.localsend() {
         ls.sondear(ip).await;
     }
@@ -696,6 +737,7 @@ async fn parar_enlace(st: Est<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// ¿Hay una versión nueva? Windows y Linux con el plugin de actualización; Android con su APK.
 #[tauri::command]
 async fn buscar_actualizacion(app: AppHandle) -> Result<Option<String>, String> {
     #[cfg(desktop)]
@@ -704,26 +746,71 @@ async fn buscar_actualizacion(app: AppHandle) -> Result<Option<String>, String> 
         let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
         Ok(u.map(|u| u.version))
     }
-    #[cfg(not(desktop))]
+    #[cfg(target_os = "android")]
+    {
+        android::buscar_actualizacion(&app).await
+    }
+    #[cfg(not(any(desktop, target_os = "android")))]
     {
         let _ = app;
         Ok(None)
     }
 }
 
+/// Progreso de la descarga de una actualización.
+#[derive(Clone, Serialize)]
+struct Actualizando {
+    bytes: u64,
+    total: u64,
+}
+
+/// Descarga e instala la versión nueva. En escritorio reinicia la app; en Android abre el
+/// instalador del sistema (si falta el permiso de instalar apps, abre ese ajuste y da "permiso").
 #[tauri::command]
 async fn actualizar(app: AppHandle) -> Result<(), String> {
+    let h = app.clone();
+    let progreso = move |bytes: u64, total: u64| {
+        let _ = h.emit("actualizando", Actualizando { bytes, total });
+    };
     #[cfg(desktop)]
     {
         use tauri_plugin_updater::UpdaterExt;
         let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
         if let Some(u) = u {
-            u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+            let mut hecho = 0u64;
+            u.download_and_install(
+                move |trozo, total| {
+                    hecho += trozo as u64;
+                    progreso(hecho, total.unwrap_or(0));
+                },
+                || {},
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             app.restart();
         }
+        Ok(())
     }
-    let _ = app;
-    Ok(())
+    #[cfg(target_os = "android")]
+    {
+        android::actualizar(&app, progreso).await
+    }
+    #[cfg(not(any(desktop, target_os = "android")))]
+    {
+        let _ = (app, progreso);
+        Ok(())
+    }
+}
+
+/// Notificación de versión nueva, solo si la ventana no está delante (bandeja o segundo plano).
+#[tauri::command]
+fn avisar_actualizacion(app: AppHandle, st: Est, version: String) {
+    let (titulo, cuerpo) = if st.ajustes().ingles() {
+        (format!("GZ Drop {version} is available"), "Open GZ Drop to update.".to_string())
+    } else {
+        (format!("GZ Drop {version} ya está disponible"), "Abre GZ Drop para actualizar.".to_string())
+    };
+    notificar(&app, &titulo, &cuerpo);
 }
 
 #[tauri::command]
@@ -922,6 +1009,7 @@ mod bandeja {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
     {
@@ -944,6 +1032,8 @@ pub fn run() {
         .setup(|app| {
             tls::instalar_proveedor();
             let handle = app.handle().clone();
+            #[cfg(target_os = "android")]
+            android::limpiar_cache(&handle);
             let config = app.path().app_config_dir()?;
             let ruta_ajustes = config.join("ajustes.json");
             let ruta_historial = config.join("historial.json");
@@ -988,6 +1078,7 @@ pub fn run() {
                 siguiente: AtomicU64::new(1),
                 enlace: tokio::sync::Mutex::new(None),
                 iniciales: Mutex::new(rutas_de_argumentos(&args)),
+                sondeados: Mutex::new(Vec::new()),
             });
             estado.guardar();
             app.manage(estado.clone());
@@ -1016,6 +1107,23 @@ pub fn run() {
             });
             atender_recepcion(handle.clone(), estado.clone(), eventos);
 
+            let e = estado.clone();
+            tauri::async_runtime::spawn(async move {
+                for vuelta in 1u64.. {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    let ips = e.sondeados.lock().unwrap().clone();
+                    for ip in ips {
+                        let _ = e.desc.sondear(ip).await;
+                        // LocalSend caduca a los 30 s y su sondeo es una petición HTTPS: cada 15 s.
+                        if vuelta % 3 == 0 {
+                            if let Some(ls) = e.localsend() {
+                                ls.sondear(ip).await;
+                            }
+                        }
+                    }
+                }
+            });
+
             #[cfg(desktop)]
             {
                 bandeja::crear(&handle, estado.ajustes().ingles())?;
@@ -1043,6 +1151,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             inicio,
             rutas_iniciales,
+            compartidos,
             cambiar_alias,
             cambiar_ajustes,
             favorito,
@@ -1065,6 +1174,7 @@ pub fn run() {
             parar_enlace,
             buscar_actualizacion,
             actualizar,
+            avisar_actualizacion,
             salir
         ])
         .run(tauri::generate_context!())

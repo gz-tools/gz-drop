@@ -603,9 +603,8 @@ $<HTMLInputElement>("aj-inicio").onchange = async (e) => {
 $("aj-act").onclick = async () => {
   $("aj-act-estado").textContent = "…";
   try {
-    const v = await invoke<string | null>("buscar_actualizacion");
+    const v = await buscarActualizacion(false);
     $("aj-act-estado").textContent = v ? t("act_hay", { v }) : t("aj_al_dia");
-    if (v) mostrarActualizacion(v);
   } catch (err) {
     $("aj-act-estado").textContent = String(err);
   }
@@ -614,18 +613,62 @@ $("aj-salir").onclick = () => invoke("salir");
 
 // ---------- Actualizaciones ----------
 
+// Se busca al abrir la app, cada 6 horas mientras está abierta (también en la bandeja) y con el
+// botón de los ajustes. En Windows y Linux se instala y reinicia; en Android se abre el instalador.
+const CADA_ACT = 6 * 60 * 60 * 1000;
+let ultimaBusqueda = 0;
+let versionNueva: string | null = null;
+
 function mostrarActualizacion(v: string) {
+  versionNueva = v;
   $("act-texto").textContent = t("act_hay", { v });
   $("actualizacion").hidden = false;
 }
+
+/** Busca una versión nueva; si `discreta`, los errores (sin red…) no se enseñan. */
+async function buscarActualizacion(discreta = true): Promise<string | null> {
+  ultimaBusqueda = Date.now();
+  try {
+    const v = await invoke<string | null>("buscar_actualizacion");
+    if (v) {
+      const nueva = v !== versionNueva;
+      mostrarActualizacion(v);
+      // Si la ventana está escondida (bandeja, móvil en segundo plano), notificación del sistema.
+      if (nueva) invoke("avisar_actualizacion", { version: v }).catch(() => {});
+    }
+    return v;
+  } catch (err) {
+    if (!discreta) throw err;
+    return null;
+  }
+}
+
+function programarActualizaciones() {
+  setTimeout(() => buscarActualizacion(), 4000);
+  setInterval(() => buscarActualizacion(), CADA_ACT);
+  // Los temporizadores se paran con el móvil o el equipo dormidos: al volver, si toca, se busca.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && Date.now() - ultimaBusqueda >= CADA_ACT) buscarActualizacion();
+  });
+}
+
+listen<{ bytes: number; total: number }>("actualizando", ({ payload: p }) => {
+  $("act-texto").textContent = p.total
+    ? t("act_descargando", { p: `${Math.floor((p.bytes / p.total) * 100)} %` })
+    : t("act_descargando", { p: tamano(p.bytes) });
+});
+
 $("act-si").onclick = async () => {
-  $<HTMLButtonElement>("act-si").disabled = true;
+  const b = $<HTMLButtonElement>("act-si");
+  b.disabled = true;
   try {
     await invoke("actualizar");
+    // En Android se ha abierto el instalador del sistema; en escritorio la app ya se habría reiniciado.
+    $("act-texto").textContent = t("act_instalador");
   } catch (err) {
-    aviso(String(err));
-    $<HTMLButtonElement>("act-si").disabled = false;
+    $("act-texto").textContent = String(err) === "permiso" ? t("act_permiso") : `${t("act_error")}: ${err}`;
   }
+  b.disabled = false;
 };
 
 // ---------- Destino y avisos ----------
@@ -666,7 +709,10 @@ const ini = await invoke<Inicio>("inicio");
 ajustes = ini.ajustes;
 equipo = ini.equipo;
 dispositivos = ini.dispositivos;
-if (!ini.escritorio) document.body.classList.add("movil");
+if (!ini.escritorio) {
+  document.body.classList.add("movil");
+  $("suelta").dataset.t = "elige_que";
+}
 aplicarTema();
 elegirIdioma(ajustes.idioma);
 $("alias").textContent = ajustes.alias;
@@ -674,10 +720,18 @@ version = ini.version;
 repintarTodo();
 anadir(await invoke<string[]>("rutas_iniciales"));
 
-// Buscar actualización al arrancar, sin molestar si no hay red.
-if (ini.escritorio && !import.meta.env.DEV) {
-  setTimeout(async () => {
-    const v = await invoke<string | null>("buscar_actualizacion").catch(() => null);
-    if (v) mostrarActualizacion(v);
-  }, 4000);
+// Android: lo compartido con GZ Drop desde otras apps, al abrirla y cada vez que vuelve delante.
+async function recogerCompartidos() {
+  const c = await invoke<{ rutas: string[]; texto: string | null }>("compartidos");
+  if (c.texto) ponerTexto(c.texto);
+  if (c.rutas.length) anadir(c.rutas);
 }
+if (!ini.escritorio) {
+  recogerCompartidos();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") recogerCompartidos();
+  });
+}
+
+// Actualizaciones automáticas, en todos los sistemas (no en desarrollo).
+if (!import.meta.env.DEV) programarActualizaciones();

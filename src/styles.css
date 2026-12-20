@@ -255,6 +255,13 @@ pre#tr-texto { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; ba
   #alias { max-width: 38vw; font-size: 15px; }
   main { padding: 16px 14px 24px; }
   footer { padding-bottom: max(8px, env(safe-area-inset-bottom)); flex-wrap: wrap; }
-  #destino { max-width: 100%; }
+  #destino { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  .marca p, .yo .etiqueta { display: none; }
+  header .yo { margin-left: auto; min-width: 0; }
+  .marca { min-width: 0; }
+  .marca h1 { white-space: nowrap; font-size: 20px; }
+  #alias { max-width: 28vw; }
   .fila-ajuste { flex-direction: column; align-items: stretch; }
 }
+
+html, body { overflow-x: hidden; }

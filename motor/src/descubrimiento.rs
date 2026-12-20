@@ -229,14 +229,25 @@ impl Descubrimiento {
     /// Pregunta directamente a una IP (para redes que bloquean multicast y broadcast).
     pub async fn sondear(&self, ip: IpAddr) -> Result<()> {
         let datos = self.mensaje(true)?;
+        let destino = SocketAddr::new(ip, PUERTO_DESCUBRIMIENTO);
         let mut alguno = false;
+        let mut error = None;
         for (s, _) in self.sockets() {
-            alguno |= s
-                .send_to(&datos, SocketAddr::new(ip, PUERTO_DESCUBRIMIENTO))
-                .await
-                .is_ok();
+            match s.send_to(&datos, destino).await {
+                Ok(_) => alguno = true,
+                Err(e) => error = Some(e),
+            }
         }
-        anyhow::ensure!(alguno, "no se pudo enviar a {ip}");
+        // Último recurso: el socket común, sin interfaz fija (el sistema elige la ruta).
+        if !alguno {
+            match self.comun.send_to(&datos, destino).await {
+                Ok(_) => alguno = true,
+                Err(e) => error = Some(e),
+            }
+        }
+        if !alguno {
+            anyhow::bail!("no se pudo enviar a {ip}: {}", error.map(|e| e.to_string()).unwrap_or_default());
+        }
         Ok(())
     }
 

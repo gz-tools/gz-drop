@@ -45,13 +45,13 @@
         <div id="zona">
           <div id="zona-vacia">
             <svg viewBox="0 0 48 48" aria-hidden="true" class="gota"><path d="M24 4C24 4 10 21 10 30a14 14 0 0 0 28 0C38 21 24 4 24 4Z" /><path d="M24 20v15m-6-6 6 6 6-6" class="flecha" /></svg>
-            <p><b data-t="suelta"></b></p>
-            <p class="flojo" data-t="o_elige"></p>
+            <p><b id="suelta" data-t="suelta"></b></p>
+            <p class="flojo solo-escritorio" data-t="o_elige"></p>
           </div>
           <ul id="lista"></ul>
           <div class="botones">
             <button type="button" id="mas-archivos" data-t="archivos_btn"></button>
-            <button type="button" id="mas-carpeta" data-t="carpeta_btn"></button>
+            <button type="button" id="mas-carpeta" class="solo-escritorio" data-t="carpeta_btn"></button>
             <button type="button" id="mas-texto" data-t="texto_btn"></button>
             <button type="button" id="mas-portapapeles" data-t="portapapeles_btn"></button>
           </div>
@@ -95,7 +95,7 @@
     <footer>
       <span class="flojo" data-t="se_guarda"></span>
       <button type="button" class="quieto" id="destino"></button>
-      <button type="button" class="quieto" id="abrir" data-t="abrir_carpeta"></button>
+      <button type="button" class="quieto solo-escritorio" id="abrir" data-t="abrir_carpeta"></button>
     </footer>
 
     <!-- Alguien quiere enviarme -->
