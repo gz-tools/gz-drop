@@ -10,24 +10,61 @@
   </head>
   <body>
     <header>
-      <img src="/gz-drop.svg" alt="" class="logo" />
-      <div class="marca">
-        <h1>GZ Drop</h1>
-        <p data-t="subtitulo"></p>
+      <div class="arriba">
+        <span class="nombre-app">GZ Drop</span>
+        <div class="yo">
+          <span class="etiqueta" data-t="te_ven"></span>
+          <button type="button" id="alias" data-tt="cambiar_alias"></button>
+          <form id="alias-form" hidden>
+            <input id="alias-input" maxlength="40" autocomplete="off" spellcheck="false" data-tt="cambiar_alias" />
+            <button type="submit" data-t="guardar"></button>
+          </form>
+        </div>
       </div>
-      <div class="yo">
-        <span class="etiqueta" data-t="te_ven"></span>
-        <button type="button" id="alias" data-tt="cambiar_alias"></button>
-        <form id="alias-form" hidden>
-          <input id="alias-input" maxlength="40" autocomplete="off" spellcheck="false" data-tt="cambiar_alias" />
-          <button type="submit" data-t="guardar"></button>
-        </form>
-        <button type="button" class="redondo" id="ver-historial" data-tt="historial">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3 4v4h4M12 7.5V12l3 2"/></svg>
-        </button>
-        <button type="button" class="redondo" id="ver-ajustes" data-tt="ajustes">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
-        </button>
+      <div class="escena">
+        <div class="posada">
+          <div class="percha">
+            <i class="onda"></i><i class="onda"></i>
+            <svg id="ave" viewBox="30 82 462 362" aria-hidden="true">
+              <g class="bird">
+                <g stroke="#13211d" stroke-width="10" stroke-linecap="round"><path d="M270 386v40M306 382v44" /></g>
+                <path class="tail" d="M214 300 40 372 132 350 58 432 246 336Z" fill="#1b3c8f" stroke="#13211d" stroke-width="12" stroke-linejoin="round" />
+                <path d="M196 350C254 412 362 398 380 262L290 300Z" fill="#fff" />
+                <g class="cabeza">
+                  <path d="M374 184c0-52-38-90-90-90-48 0-82 34-92 82-12 56-38 100-80 142 42 30 96 38 144 24 72-22 118-86 118-158Z" fill="#1b3c8f" />
+                  <path d="M332 204c24 6 42 24 44 54-26 18-62 14-84-6 20-10 34-26 40-48Z" fill="#e8553e" />
+                  <path d="M344 112c14 8 24 20 30 34l-24 4c-2-14-4-26-6-38Z" fill="#e8553e" />
+                  <path d="M370 150 414 168 370 184Z" fill="#13211d" stroke="#13211d" stroke-width="8" stroke-linejoin="round" />
+                </g>
+                <g class="wing">
+                  <path d="M330 228 120 334 242 304Z" fill="#fff" stroke="#13211d" stroke-width="8" stroke-linejoin="round" />
+                  <path d="M330 228 242 304 226 352Z" fill="#cfe5ff" stroke="#13211d" stroke-width="8" stroke-linejoin="round" />
+                </g>
+                <g class="letter">
+                  <rect x="384" y="168" width="70" height="48" rx="7" fill="#fff" stroke="#13211d" stroke-width="7" />
+                  <path d="M388 174 419 196 450 174" fill="none" stroke="#13211d" stroke-width="7" stroke-linejoin="round" />
+                </g>
+                <g class="ojo">
+                  <circle cx="300" cy="160" r="24" fill="#fff" />
+                  <circle class="pupil" cx="304" cy="160" r="12" fill="#13211d" />
+                  <path class="lid" style="transform-origin:300px 134px" d="M274 160a26 26 0 0 1 52 0Z" fill="#13211d" />
+                  <path class="nap" d="M281 158q19 18 38 0" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" />
+                </g>
+              </g>
+            </svg>
+          </div>
+          <h1 id="voz" aria-live="polite"></h1>
+        </div>
+        <div id="zona">
+          <span id="suelta" class="solo-escritorio" data-t="suelta"></span>
+          <div class="botones">
+            <button type="button" class="quieto" id="mas-texto" data-t="texto_btn"></button>
+            <button type="button" class="quieto" id="mas-portapapeles" data-t="portapapeles_btn"></button>
+            <button type="button" class="quieto solo-escritorio" id="mas-carpeta" data-t="carpeta_btn"></button>
+            <button type="button" class="principal" id="mas-archivos" data-t="elegir_archivos"></button>
+          </div>
+        </div>
+        <p id="consejo" data-t="consejo"></p>
       </div>
     </header>
 
@@ -37,25 +74,12 @@
     </div>
 
     <main>
-      <section id="salida" aria-labelledby="salida-titulo">
+      <section id="salida" hidden aria-labelledby="salida-titulo">
         <div class="cabeza">
           <h2 id="salida-titulo" data-t="que_enviar"></h2>
           <button type="button" class="quieto" id="vaciar" data-t="vaciar" hidden></button>
         </div>
-        <div id="zona">
-          <div id="zona-vacia">
-            <svg viewBox="0 0 48 48" aria-hidden="true" class="gota"><path d="M24 4C24 4 10 21 10 30a14 14 0 0 0 28 0C38 21 24 4 24 4Z" /><path d="M24 20v15m-6-6 6 6 6-6" class="flecha" /></svg>
-            <p><b id="suelta" data-t="suelta"></b></p>
-            <p class="flojo solo-escritorio" data-t="o_elige"></p>
-          </div>
-          <ul id="lista"></ul>
-          <div class="botones">
-            <button type="button" id="mas-archivos" data-t="archivos_btn"></button>
-            <button type="button" id="mas-carpeta" class="solo-escritorio" data-t="carpeta_btn"></button>
-            <button type="button" id="mas-texto" data-t="texto_btn"></button>
-            <button type="button" id="mas-portapapeles" data-t="portapapeles_btn"></button>
-          </div>
-        </div>
+        <ul id="lista"></ul>
         <div class="pie-salida">
           <p id="resumen" class="flojo"></p>
           <button type="button" class="quieto" id="por-enlace" data-t="enlace_btn" hidden></button>
@@ -93,9 +117,11 @@
     </main>
 
     <footer>
-      <span class="flojo" data-t="se_guarda"></span>
-      <button type="button" class="quieto" id="destino"></button>
+      <span class="solo-escritorio" data-t="se_guarda"></span>
+      <button type="button" class="quieto" id="destino" data-tt="cambiar_destino"></button>
       <button type="button" class="quieto solo-escritorio" id="abrir" data-t="abrir_carpeta"></button>
+      <button type="button" class="quieto" id="ver-historial" data-t="historial"></button>
+      <button type="button" class="quieto" id="ver-ajustes" data-t="ajustes"></button>
     </footer>
 
     <!-- Alguien quiere enviarme -->

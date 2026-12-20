@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { $, archivos, el, fecha, iconos, numero, tamano, tiempo } from "./dom";
 import { elegirIdioma, t } from "./i18n";
+import { destellar, enVuelo, siestas, volar } from "./vuelo";
 
 type Tipo = "escritorio" | "portatil" | "movil" | "tablet";
 interface Dispositivo { id: string; alias: string; tipo: Tipo; ip: string; puerto: number; huella: string; protocolo: "gzdrop" | "localsend"; favorito: boolean }
@@ -20,8 +21,12 @@ interface TextoRecibido { de: string; texto: string; copiado: boolean }
 interface Historial { fecha: number; sentido: "sale" | "entra"; dispositivo: string; archivos: number; bytes: number; estado: string; nombres: string[]; carpeta: string | null; texto: string | null }
 
 interface Fila {
-  li: HTMLLIElement; estado: HTMLElement; barra: HTMLElement; acciones: HTMLElement;
+  li: HTMLLIElement; estado: HTMLElement; barra: HTMLElement; pct: HTMLElement; acciones: HTMLElement;
   terminada: boolean; muestras: { t: number; b: number }[];
+  /** Para la golondrina: hacia dónde va, con quién habla y en qué fase está. */
+  sentido: "sale" | "entra"; quien: string; ip: string; fase: string; recogido?: boolean;
+  /** El vuelo de recogida en curso: el sobre se suelta cuando ha vuelto. */
+  vuelo?: Promise<void>;
   /** Para reintentar con PIN. */
   reintento?: { dispositivo: Dispositivo; rutas: string[]; texto: string | null };
 }
@@ -53,6 +58,7 @@ function repintarTodo() {
   pintarSalida();
   pintarDispositivos();
   pintarDestino();
+  humor();
   $("aj-version").textContent = t("aj_version", { v: version });
 }
 
@@ -139,7 +145,7 @@ function pintarSalida() {
   }
   $("lista").replaceChildren(...items);
   const hay = hayAlgo();
-  $("zona-vacia").hidden = hay;
+  $("salida").hidden = !hay;
   $("vaciar").hidden = !hay;
   $("por-enlace").hidden = salida.length === 0;
   const n = salida.reduce((a, m) => a + m.archivos, 0);
@@ -147,7 +153,128 @@ function pintarSalida() {
   $("resumen").textContent = salida.length ? `${archivos(n)} · ${tamano(b)}. ${t("elige_destino")}` : textoSalida !== null ? t("elige_destino") : "";
   if (hay) $("pista").hidden = true;
   pintarDispositivos();
+  humor();
 }
+
+// ---------- La golondrina ----------
+
+let encima = false;
+let buscandoIp = false;
+/** Lo recibido que aún trae en el pico, de vuelta a casa. */
+let trayendo: Fila | null = null;
+let frase: string | null = null;
+let fraseReloj = 0;
+
+const activas = () => [...filas.values()].filter((f) => !f.terminada);
+const abierto = (id: string) => (document.getElementById(id) as HTMLDialogElement | null)?.open ?? false;
+
+/** Lo que dice la golondrina: resume siempre el estado de la app. */
+function voz(): string {
+  if (encima) return t("voz_encima");
+  if (frase) return frase;
+  if (trayendo) return t("voz_trayendo", { d: trayendo.quien });
+  if (abierto("pedir-pin") && filaPin) return t("voz_pin", { d: filaPin.quien });
+  const a = activas();
+  if (a.length > 1) return t("voz_varias", { n: a.length });
+  if (a.length === 1) {
+    const f = a[0];
+    if (f.sentido === "entra") return f.recogido ? t("voz_trayendo", { d: f.quien }) : t("voz_recogiendo");
+    if (f.fase === "conectando") return t("voz_llamando", { d: f.quien });
+    if (f.fase === "esperando") return t("voz_esperando", { d: f.quien });
+    return t("voz_volando", { d: f.quien });
+  }
+  if (abierto("solicitud") && cola[0]) return t("voz_quiere", { d: cola[0].de });
+  if (abierto("enlace")) return t("voz_enlace");
+  if (buscandoIp || dispositivos.length === 0) return t("voz_buscando");
+  return hayAlgo() ? t("voz_a_quien") : t("voz_reposo");
+}
+
+function humor() {
+  const a = activas();
+  const b = document.body.classList;
+  b.toggle("reposo", !hayAlgo() && filas.size === 0 && !encima);
+  b.toggle("encima", encima);
+  b.toggle("buscando-red", (buscandoIp || dispositivos.length === 0) && a.length === 0 && !frase && !encima);
+  b.toggle("lleva", a.some((f) => f.sentido === "sale" || f.recogido) || abierto("enlace") || trayendo !== null);
+  const texto = voz();
+  if ($("voz").textContent !== texto) $("voz").textContent = texto;
+}
+
+/** Una frase de un momento ("¡Entregado!"); luego vuelve a contar el estado. */
+function decir(texto: string, ms = 2800) {
+  frase = texto;
+  clearTimeout(fraseReloj);
+  fraseReloj = window.setTimeout(() => {
+    frase = null;
+    humor();
+  }, ms);
+  humor();
+}
+
+function salta() {
+  document.body.classList.remove("happy");
+  void document.body.offsetWidth;
+  document.body.classList.add("happy");
+}
+function tiembla() {
+  document.body.classList.add("nervous");
+  setTimeout(() => document.body.classList.remove("nervous"), 1400);
+}
+$("ave").addEventListener("animationend", (e) => {
+  if ((e as AnimationEvent).animationName === "hop") document.body.classList.remove("happy");
+});
+
+/** La tarjeta del aparato en "Cerca de ti"; si no está, la sección entera. */
+function tarjeta(f: Fila): Element | null {
+  return document.querySelector(`.disp[data-ip="${CSS.escape(f.ip)}"]`) ?? $("cerca");
+}
+
+async function entregar(f: Fila) {
+  decir(t("voz_volando", { d: f.quien }), 4000);
+  await volar("entregar", tarjeta(f));
+  salta();
+  decir(t("voz_entregado"));
+}
+
+async function recoger(f: Fila) {
+  if (f.recogido) return;
+  f.recogido = false;
+  mirar(tarjeta(f));
+  await volar("recoger", tarjeta(f));
+  f.recogido = true;
+  humor();
+}
+
+function traido(f: Fila) {
+  f.recogido = false;
+  if (trayendo === f) trayendo = null;
+  destellar($("zona"));
+  salta();
+  decir(t("voz_recibido"));
+}
+
+function fallo(texto: string) {
+  tiembla();
+  decir(texto);
+}
+
+// Sigue con la mirada el puntero, el dedo o el aparato con el que habla.
+function mirarA(x: number, y: number) {
+  const b = $("ave").getBoundingClientRect();
+  if (!b.width) return;
+  const dx = x - (b.left + b.width * 0.584), dy = y - (b.top + b.height * 0.215), d = Math.hypot(dx, dy) || 1;
+  const k = Math.min(1, d / 120) * 11;
+  document.querySelector<SVGElement>("#ave .pupil")!.style.transform = `translate(${(dx / d) * k - 4}px, ${(dy / d) * k}px)`;
+}
+function mirar(sitio: Element | null) {
+  if (!sitio) return;
+  const r = sitio.getBoundingClientRect();
+  mirarA(r.left + r.width / 2, r.top + r.height / 2);
+}
+document.addEventListener("pointermove", (e) => mirarA(e.clientX, e.clientY));
+document.addEventListener("pointerdown", (e) => mirarA(e.clientX, e.clientY));
+
+siestas(() => activas().length > 0 || enVuelo());
 
 $("vaciar").onclick = () => {
   salida = [];
@@ -179,14 +306,21 @@ $("mas-portapapeles").onclick = async () => {
 };
 
 getCurrentWebview().onDragDropEvent((e) => {
-  const zona = $("zona");
   const p = e.payload;
-  if (p.type === "enter" || p.type === "over") zona.classList.add("encima");
-  else if (p.type === "leave") zona.classList.remove("encima");
-  else if (p.type === "drop") {
-    zona.classList.remove("encima");
-    anadir(p.paths);
-  }
+  const antes = encima;
+  if (p.type === "enter" || p.type === "over") encima = true;
+  else encima = false;
+  if (encima !== antes) humor();
+  if (p.type === "drop") anadir(p.paths);
+});
+
+// Ctrl+V fuera de un campo de texto: pega lo copiado como texto para enviar.
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "v") return;
+  const a = document.activeElement;
+  if (a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || document.querySelector("dialog[open]")) return;
+  e.preventDefault();
+  $("mas-portapapeles").click();
 });
 
 // ---------- Compartir por enlace ----------
@@ -199,6 +333,7 @@ $("por-enlace").onclick = async () => {
     $("en-url").textContent = r.url;
     $("en-descargas").textContent = t("enlace_descargas", { n: 0 });
     dEnlace.showModal();
+    humor();
   } catch (err) {
     aviso(String(err));
   }
@@ -225,6 +360,7 @@ function pintarDispositivos() {
       if (!hayAlgo()) card.classList.add("sin-nada");
       if (!vistos.has(d.id)) card.classList.add("nuevo");
       if (d.favorito) card.classList.add("favorito");
+      card.dataset.ip = d.ip;
       const principal = el("button", "principal");
       principal.type = "button";
       principal.setAttribute("aria-label", `${t("enviar")}: ${d.alias}`);
@@ -254,6 +390,7 @@ function pintarDispositivos() {
   );
   dispositivos.forEach((d) => vistos.add(d.id));
   $("nadie").hidden = dispositivos.length > 0;
+  humor();
 }
 
 function enviarA(d: Dispositivo) {
@@ -275,7 +412,7 @@ async function lanzar(d: Dispositivo, rutas: string[], texto: string | null, pin
   try {
     const id = await invoke<number>("enviar", { dispositivo: d.id, rutas, texto, pin });
     const sub = texto !== null ? t("texto_item") : `${archivos(n)} · ${tamano(b)}`;
-    const f = fila_ ? recolocar(fila_, `s${id}`) : fila(`s${id}`, "sale", `${t("h_sale", { d: d.alias })}`, sub, Number(id));
+    const f = fila_ ? recolocar(fila_, `s${id}`) : fila(`s${id}`, "sale", `${t("h_sale", { d: d.alias })}`, sub, d.alias, d.ip, Number(id));
     f.reintento = { dispositivo: d, rutas, texto };
     f.estado.textContent = t("conectando");
   } catch (err) {
@@ -288,6 +425,8 @@ function recolocar(f: Fila, clave: string): Fila {
   for (const [k, v] of filas) if (v === f) filas.delete(k);
   filas.set(clave, f);
   f.terminada = false;
+  f.fase = "conectando";
+  humor();
   f.li.classList.remove("mal", "hecha");
   const id = Number(clave.slice(1));
   f.acciones.replaceChildren(botonCancelar(id));
@@ -301,12 +440,20 @@ $<HTMLFormElement>("ip-form").onsubmit = async (e) => {
   const avisoIp = $("ip-aviso");
   try {
     avisoIp.textContent = t("ip_preguntando", { ip });
+    buscandoIp = true;
+    humor();
     await invoke("sondear", { ip });
     setTimeout(() => {
-      avisoIp.textContent = dispositivos.some((d) => d.ip === ip) ? t("ip_encontrado") : t("ip_no");
+      buscandoIp = false;
+      const hay = dispositivos.some((d) => d.ip === ip);
+      avisoIp.textContent = hay ? t("ip_encontrado") : t("ip_no");
+      if (hay) salta();
+      humor();
     }, 2500);
   } catch (err) {
+    buscandoIp = false;
     avisoIp.textContent = String(err);
+    fallo(t("voz_camino"));
   }
 };
 
@@ -319,7 +466,7 @@ function botonCancelar(id: number) {
   return cancelar;
 }
 
-function fila(clave: string, sentido: "sale" | "entra", titulo: string, sub: string, idEnvio?: number): Fila {
+function fila(clave: string, sentido: "sale" | "entra", titulo: string, sub: string, quien: string, ip: string, idEnvio?: number): Fila {
   const li = el("li", `fila ${sentido}`);
   const flecha = el("span", "sentido", sentido === "sale" ? "↑" : "↓");
   const cuerpo = el("div");
@@ -329,11 +476,15 @@ function fila(clave: string, sentido: "sale" | "entra", titulo: string, sub: str
   pista.append(barra);
   cuerpo.append(el("div", "titulo", `${titulo} · ${sub}`), estado, pista);
   const acciones = el("div", "acciones");
-  li.append(flecha, cuerpo, acciones);
+  const pct = el("div", "pct");
+  const lado = el("div", "lado");
+  lado.append(pct, acciones);
+  li.append(flecha, cuerpo, lado);
   $("filas").prepend(li);
   $("transferencias").hidden = false;
-  const f: Fila = { li, estado, barra, acciones, terminada: false, muestras: [] };
+  const f: Fila = { li, estado, barra, pct, acciones, terminada: false, muestras: [], sentido, quien, ip, fase: "conectando" };
   filas.set(clave, f);
+  humor();
   if (idEnvio !== undefined) acciones.append(botonCancelar(idEnvio));
   return f;
 }
@@ -344,7 +495,9 @@ function progreso(f: Fila, bytes: number, total: number) {
   while (f.muestras.length > 2 && ahora - f.muestras[0].t > 3000) f.muestras.shift();
   const a = f.muestras[0];
   const vel = ahora > a.t ? ((bytes - a.b) / (ahora - a.t)) * 1000 : 0;
-  f.barra.style.width = `${total ? Math.min(100, (bytes / total) * 100) : 0}%`;
+  const p = total ? Math.min(100, (bytes / total) * 100) : 0;
+  f.barra.style.width = `${p}%`;
+  f.pct.textContent = `${Math.floor(p)} %`;
   const partes = [`${tamano(bytes)} ${t("de")} ${tamano(total)}`];
   if (vel > 0) partes.push(`${tamano(vel)}/s`, `${t("quedan")} ${tiempo((total - bytes) / vel)}`);
   f.estado.textContent = partes.join(" · ");
@@ -356,6 +509,8 @@ function terminar(f: Fila, texto: string, bien: boolean, abrir = false) {
   f.li.classList.toggle("hecha", bien);
   f.li.classList.toggle("mal", !bien);
   if (bien) f.barra.style.width = "100%";
+  f.pct.textContent = "";
+  humor();
   f.acciones.replaceChildren();
   if (abrir) {
     const b = el("button", "quieto", t("abrir_carpeta"));
@@ -374,8 +529,9 @@ function pedirPin(f: Fila) {
   $("pin-detalle").textContent = t("pin_detalle", { de: f.reintento.dispositivo.alias });
   $<HTMLInputElement>("pin-input").value = "";
   dPin.showModal();
+  humor();
 }
-$("pin-cancelar").onclick = () => dPin.close();
+$("pin-cancelar").onclick = () => { dPin.close(); decir(t("voz_cancelado")); };
 $<HTMLFormElement>("pin-form").onsubmit = (e) => {
   e.preventDefault();
   const pin = $<HTMLInputElement>("pin-input").value.trim();
@@ -389,26 +545,30 @@ $<HTMLFormElement>("pin-form").onsubmit = (e) => {
 listen<EventoEnvio>("envio", ({ payload: e }) => {
   const f = filas.get(`s${e.id}`);
   if (!f || f.terminada) return;
+  const cambia = f.fase !== e.fase;
+  f.fase = e.fase;
   switch (e.fase) {
     case "conectando": f.estado.textContent = t("conectando"); break;
     case "esperando": f.estado.textContent = t("esperando"); break;
-    case "enviando": progreso(f, e.bytes, e.total); break;
-    case "hecho": terminar(f, `${t("enviado")} · ${tamano(e.total)}`, true); break;
-    case "rechazado": terminar(f, t("dijo_no"), false); break;
-    case "cancelado": terminar(f, t("cancelado"), false); break;
+    case "enviando": progreso(f, e.bytes, e.total); if (cambia) mirar(tarjeta(f)); break;
+    case "hecho": terminar(f, `${t("enviado")} · ${tamano(e.total)}`, true); entregar(f); break;
+    case "rechazado": terminar(f, t("dijo_no"), false); fallo(t("voz_rechazado", { d: f.quien })); break;
+    case "cancelado": terminar(f, t("cancelado"), false); decir(t("voz_cancelado")); break;
     case "pin": terminar(f, t("pin_titulo"), false); pedirPin(f); break;
-    default: terminar(f, `${t("no_se_pudo")}: ${e.mensaje ?? ""}`, false);
+    default: terminar(f, `${t("no_se_pudo")}: ${e.mensaje ?? ""}`, false); fallo(t("voz_camino"));
   }
+  if (cambia) humor();
 });
 
 listen<EventoRecibo>("recepcion", ({ payload: e }) => {
   if (e.fase === "caducado" || e.fase === "rechazado") quitarSolicitud(e.id);
   const f = filas.get(`r${e.id}`);
   if (!f || f.terminada) return;
+  f.fase = e.fase;
   switch (e.fase) {
-    case "recibiendo": progreso(f, e.bytes, e.total); break;
-    case "hecho": terminar(f, `${t("recibido")} · ${tamano(e.total)}`, true, true); break;
-    case "error": terminar(f, t("se_corto"), false); break;
+    case "recibiendo": progreso(f, e.bytes, e.total); f.vuelo ??= recoger(f); break;
+    case "hecho": terminar(f, `${t("recibido")} · ${tamano(e.total)}`, true, true); trayendo = f; humor(); (f.vuelo ?? recoger(f)).then(() => traido(f)); break;
+    case "error": terminar(f, t("se_corto"), false); fallo(t("voz_camino")); break;
   }
 });
 
@@ -420,6 +580,7 @@ $("limpiar").onclick = () => {
     }
   }
   $("transferencias").hidden = filas.size === 0;
+  humor();
 };
 
 // ---------- Alguien quiere enviarme ----------
@@ -442,6 +603,8 @@ function mostrarSolicitud() {
   if (s.n > s.archivos.length) items.push(el("li", "flojo", t("y_mas", { n: numero(s.n - s.archivos.length) })) as HTMLLIElement);
   $("sol-archivos").replaceChildren(...items);
   if (!dialogo.open) dialogo.showModal();
+  humor();
+  mirar(dialogo);
   $("sol-si").focus();
 }
 
@@ -454,7 +617,7 @@ function quitarSolicitud(id: string) {
 
 function filaEntrante(s: Solicitud) {
   const titulo = t("h_entra", { d: s.de });
-  const f = fila(`r${s.id}`, "entra", titulo, `${archivos(s.n)} · ${tamano(s.total)}`);
+  const f = fila(`r${s.id}`, "entra", titulo, `${archivos(s.n)} · ${tamano(s.total)}`, s.de, s.ip);
   f.estado.textContent = t("empezando");
 }
 
@@ -509,6 +672,8 @@ $("tr-copiar").onclick = async () => {
 listen<TextoRecibido>("texto", ({ payload }) => {
   textos.push(payload);
   if (textos.length === 1) mostrarTexto();
+  salta();
+  decir(t("voz_texto"));
 });
 
 // ---------- Historial ----------
@@ -699,6 +864,8 @@ function aviso(texto: string) {
 
 // ---------- Arranque ----------
 
+document.querySelectorAll("dialog").forEach((d) => d.addEventListener("close", () => humor()));
+
 listen<Dispositivo[]>("dispositivos", ({ payload }) => {
   dispositivos = payload;
   pintarDispositivos();
@@ -711,7 +878,7 @@ equipo = ini.equipo;
 dispositivos = ini.dispositivos;
 if (!ini.escritorio) {
   document.body.classList.add("movil");
-  $("suelta").dataset.t = "elige_que";
+  $("consejo").dataset.t = "consejo_movil";
 }
 aplicarTema();
 elegirIdioma(ajustes.idioma);

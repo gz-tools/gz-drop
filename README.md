@@ -193,7 +193,28 @@ npm run publicar -- "Qué cambia"    # compila firmado y sube a GitHub Releases 
   idéntico); y la actualización desde una 0.0.9 de prueba: encuentra la 0.1.0, descarga el APK y
   abre el permiso de instalar apps.
 
+## La golondrina
+
+La mascota de GZ Drop es una golondrina (la de GZ Downloader es una urraca): mismo dibujo que el
+icono, mismos gestos y tiempos. Está posada en la barra de arriba y habla en primera persona.
+
+- **Reposo:** grande, parpadea y mira hacia donde está el ratón (en Android, hacia donde tocas).
+  "¿Qué mando hoy?", o "¿A quién se lo mando?" cuando ya hay algo elegido.
+- **Buscando:** gira la cabeza y salen ondas mientras no hay nadie cerca o se busca por IP.
+- **Enviar:** lleva el sobre en el pico mientras se envía ("Llamando a…", "Esperando a que … diga
+  que sí", "Volando a…"); al acabar vuela a la tarjeta del dispositivo, la ilumina, vuelve y salta:
+  "¡Entregado!".
+- **Recibir:** vuela a recoger el sobre ("Voy a recogerlo", "Trayendo lo de…"), lo suelta en la
+  barra, que se ilumina, y salta: "¡Te han mandado algo!".
+- **Errores:** tiembla ("No encuentro el camino", "… ha dicho que no"). Cancelar: "Vale, lo dejo".
+- **Siesta:** tras un minuto sin hacer nada cierra los ojos; se despierta al mover el ratón.
+- Varias cosas a la vez: un solo pájaro, "Llevo N cosas". Con "reducir movimiento" no vuela ni salta.
+
+El código está en `src/vuelo.ts` (vuelos y siesta) y en la sección "La golondrina" de `src/main.ts`.
+
 ## Icono
 
-`assets/icono/`: `gz-drop.svg` (principal), `gz-drop-pequeno.svg` (16–40 px) y `tauri/` con todos
-los tamaños generados (`icon.ico` incluye ambas versiones, de 16 a 256 px).
+`assets/icono/gz-drop.svg` es el icono (la golondrina sobre azul cielo `#86c8ff`) y `tauri/` tiene
+todos los tamaños, generados con `npx tauri icon assets/icono/gz-drop.svg`. Se lee bien desde 16 px,
+así que no hay versión pequeña aparte. En Android el primer plano adaptable es el pájaro solo, con
+margen para la máscara redonda, sobre fondo `#86c8ff`.

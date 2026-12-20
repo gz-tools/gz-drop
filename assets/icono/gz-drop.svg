@@ -1,132 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
-  <defs>
-    <radialGradient id="sombra" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#000" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#000" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="cantoPlato" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#3A4148"/>
-      <stop offset="0.12" stop-color="#C9D0D7"/>
-      <stop offset="0.3" stop-color="#5E6770"/>
-      <stop offset="0.5" stop-color="#F4F6F8"/>
-      <stop offset="0.68" stop-color="#7A838C"/>
-      <stop offset="0.86" stop-color="#DDE2E6"/>
-      <stop offset="1" stop-color="#3A4148"/>
-    </linearGradient>
-    <linearGradient id="bordePlato" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="0.35" stop-color="#AEB6BF"/>
-      <stop offset="0.6" stop-color="#EEF1F3"/>
-      <stop offset="1" stop-color="#6B747D"/>
-    </linearGradient>
-    <linearGradient id="cuenco" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#05070A"/>
-      <stop offset="0.7" stop-color="#1C2228"/>
-      <stop offset="1" stop-color="#3A434C"/>
-    </linearGradient>
-    <radialGradient id="charco" cx="0.5" cy="0.45" r="0.55">
-      <stop offset="0" stop-color="#9BE0FF"/>
-      <stop offset="0.45" stop-color="#2F86EE"/>
-      <stop offset="1" stop-color="#082A78"/>
-    </radialGradient>
-    <linearGradient id="gelAzul" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#DDF3FF"/>
-      <stop offset="0.28" stop-color="#5FB2FF"/>
-      <stop offset="0.65" stop-color="#1D6CE4"/>
-      <stop offset="1" stop-color="#08257A"/>
-    </linearGradient>
-    <linearGradient id="gelAzulLado" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
-      <stop offset="0.7" stop-color="#000A30" stop-opacity="0"/>
-      <stop offset="1" stop-color="#000A30" stop-opacity="0.45"/>
-    </linearGradient>
-    <radialGradient id="causticaAzul" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#C8FBFF" stop-opacity="0.95"/>
-      <stop offset="1" stop-color="#7FE6FF" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="brillo" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.98"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.15"/>
-    </linearGradient>
-    <linearGradient id="flecha" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#CBE9FF"/>
-    </linearGradient>
-    <radialGradient id="gelRojo" cx="0.38" cy="0.32" r="0.75">
-      <stop offset="0" stop-color="#FFD2C4"/>
-      <stop offset="0.4" stop-color="#F4441F"/>
-      <stop offset="1" stop-color="#7A0C02"/>
-    </radialGradient>
-    <radialGradient id="gelVerde" cx="0.38" cy="0.32" r="0.75">
-      <stop offset="0" stop-color="#E6FFC6"/>
-      <stop offset="0.4" stop-color="#52CC22"/>
-      <stop offset="1" stop-color="#155A06"/>
-    </radialGradient>
-    <radialGradient id="gotita" cx="0.38" cy="0.32" r="0.75">
-      <stop offset="0" stop-color="#E2F5FF"/>
-      <stop offset="0.45" stop-color="#3A8FF0"/>
-      <stop offset="1" stop-color="#0A2E80"/>
-    </radialGradient>
-  </defs>
-
-  <!-- sombra en el suelo -->
-  <ellipse cx="128" cy="212" rx="112" ry="20" fill="url(#sombra)"/>
-
-  <!-- plato cromado: canto -->
-  <path d="M22 170 A106 30 0 0 0 234 170 L234 184 A106 30 0 0 1 22 184 Z" fill="url(#cantoPlato)" stroke="#2A3036" stroke-width="1"/>
-  <path d="M24 184 A104 29 0 0 0 232 184" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1"/>
-  <!-- plato: borde superior -->
-  <ellipse cx="128" cy="170" rx="106" ry="30" fill="url(#bordePlato)" stroke="#2A3036" stroke-width="1"/>
-  <ellipse cx="128" cy="169" rx="102" ry="28" fill="none" stroke="#FFFFFF" stroke-opacity="0.8" stroke-width="1.2"/>
-  <!-- plato: cuenco interior -->
-  <ellipse cx="128" cy="172" rx="84" ry="21" fill="url(#cuenco)"/>
-  <path d="M46 174 A82 20 0 0 0 210 174" fill="none" stroke="#DDE3E8" stroke-opacity="0.7" stroke-width="1.6"/>
-  <!-- charco azul -->
-  <ellipse cx="128" cy="177" rx="66" ry="14" fill="url(#charco)"/>
-  <ellipse cx="128" cy="177" rx="46" ry="9" fill="none" stroke="#B5ECFF" stroke-opacity="0.75" stroke-width="1.6"/>
-  <ellipse cx="128" cy="177" rx="28" ry="5.5" fill="none" stroke="#E2F8FF" stroke-opacity="0.8" stroke-width="1.4"/>
-  <!-- reflejo de la gota en el charco -->
-  <ellipse cx="128" cy="178" rx="20" ry="4" fill="#E9FBFF" opacity="0.55"/>
-
-  <!-- corona de salpicadura -->
-  <g fill="url(#gelAzul)" stroke="#061C5A" stroke-width="1">
-    <path d="M80 178 C80 168 76 160 73 156 C79 158 87 166 90 177 Z"/>
-    <path d="M176 178 C176 168 180 160 183 156 C177 158 169 166 166 177 Z"/>
-    <path d="M98 174 C98 167 97 162 96 159 C100 161 105 166 106 173 Z"/>
-    <path d="M158 174 C158 167 159 162 160 159 C156 161 151 166 150 173 Z"/>
-  </g>
-  <circle cx="72" cy="151" r="5.5" fill="url(#gotita)" stroke="#061C5A" stroke-width="0.8"/>
-  <circle cx="184" cy="151" r="5.5" fill="url(#gotita)" stroke="#061C5A" stroke-width="0.8"/>
-  <circle cx="95" cy="155" r="4" fill="url(#gotita)" stroke="#061C5A" stroke-width="0.6"/>
-  <circle cx="161" cy="155" r="4" fill="url(#gotita)" stroke="#061C5A" stroke-width="0.6"/>
-  <circle cx="70" cy="149" r="1.6" fill="#FFFFFF" opacity="0.9"/>
-  <circle cx="182" cy="149" r="1.6" fill="#FFFFFF" opacity="0.9"/>
-  <circle cx="60" cy="138" r="2.5" fill="url(#gotita)"/>
-  <circle cx="196" cy="138" r="2.5" fill="url(#gotita)"/>
-
-  <!-- gotas de gel roja y verde -->
-  <ellipse cx="50" cy="128" rx="13" ry="3" fill="#000" opacity="0.25"/>
-  <circle cx="48" cy="110" r="13" fill="url(#gelRojo)" stroke="#4A0601" stroke-width="1.5"/>
-  <ellipse cx="43" cy="104" rx="5" ry="3.2" fill="#FFFFFF" opacity="0.9" transform="rotate(-30 43 104)"/>
-  <path d="M38 116 A11 11 0 0 0 56 120" fill="none" stroke="#FFB49E" stroke-width="1.5" stroke-opacity="0.7"/>
-
-  <ellipse cx="210" cy="124" rx="14" ry="3" fill="#000" opacity="0.25"/>
-  <circle cx="208" cy="104" r="14" fill="url(#gelVerde)" stroke="#0B3A02" stroke-width="1.5"/>
-  <ellipse cx="202" cy="97" rx="5.5" ry="3.5" fill="#FFFFFF" opacity="0.9" transform="rotate(-30 202 97)"/>
-  <path d="M197 111 A12 12 0 0 0 217 114" fill="none" stroke="#C8FF9E" stroke-width="1.5" stroke-opacity="0.7"/>
-
-  <!-- gota principal -->
-  <path d="M128 10 C128 10 80 72 80 108 A48 48 0 0 0 176 108 C176 72 128 10 128 10 Z" fill="url(#gelAzul)"/>
-  <path d="M128 10 C128 10 80 72 80 108 A48 48 0 0 0 176 108 C176 72 128 10 128 10 Z" fill="url(#gelAzulLado)"/>
-  <ellipse cx="128" cy="134" rx="32" ry="17" fill="url(#causticaAzul)"/>
-  <path d="M128 10 C128 10 80 72 80 108 A48 48 0 0 0 176 108 C176 72 128 10 128 10 Z" fill="none" stroke="#04164A" stroke-width="2.5"/>
-  <path d="M170 104 A42 42 0 0 1 140 150" fill="none" stroke="#A8DCFF" stroke-width="2" stroke-opacity="0.7" stroke-linecap="round"/>
-  <!-- brillos -->
-  <path d="M100 100 C101 80 114 56 124 40 C120 60 113 82 111 104 C110 114 100 112 100 100 Z" fill="url(#brillo)"/>
-  <circle cx="102" cy="122" r="5" fill="#FFFFFF" opacity="0.8"/>
-  <circle cx="110" cy="132" r="2.2" fill="#FFFFFF" opacity="0.6"/>
-  <!-- flecha de transferencia -->
-  <path d="M128 70 V128 M108 108 L128 128 L148 108" fill="none" stroke="#04164A" stroke-opacity="0.35" stroke-width="17" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 2)"/>
-  <path d="M128 70 V128 M108 108 L128 128 L148 108" fill="none" stroke="url(#flecha)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M125 74 V118" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<rect x="16" y="16" width="480" height="480" rx="112" fill="#86c8ff"/>
+<g transform="translate(0 14)">
+<path class="tail" d="M214 300 40 372 132 350 58 432 246 336Z" fill="#1b3c8f" stroke="#13211d" stroke-width="12" stroke-linejoin="round"/>
+<path d="M196 350C254 412 362 398 380 262L290 300Z" fill="#fff"/>
+<path d="M374 184c0-52-38-90-90-90-48 0-82 34-92 82-12 56-38 100-80 142 42 30 96 38 144 24 72-22 118-86 118-158Z" fill="#1b3c8f"/>
+<path d="M332 204c24 6 42 24 44 54-26 18-62 14-84-6 20-10 34-26 40-48Z" fill="#e8553e"/>
+<path d="M344 112c14 8 24 20 30 34l-24 4c-2-14-4-26-6-38Z" fill="#e8553e"/>
+<path d="M370 150 414 168 370 184Z" fill="#13211d" stroke="#13211d" stroke-width="8" stroke-linejoin="round"/>
+<g class="wing">
+<path d="M330 228 120 334 242 304Z" fill="#fff" stroke="#13211d" stroke-width="8" stroke-linejoin="round"/>
+<path d="M330 228 242 304 226 352Z" fill="#cfe5ff" stroke="#13211d" stroke-width="8" stroke-linejoin="round"/>
+</g>
+<circle cx="300" cy="160" r="24" fill="#fff"/>
+<circle cx="307" cy="160" r="12" fill="#13211d"/>
+</g>
 </svg>
