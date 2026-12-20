@@ -160,6 +160,9 @@ npx tauri build                     # instalador NSIS (Windows) o .deb/.rpm/.App
 npm run publicar -- "Qué cambia"    # compila firmado y sube a GitHub Releases (como GZ Downloader)
 ```
 
+- **Arch Linux** (y Manjaro, EndeavourOS…): `empaquetado/arch/PKGBUILD` convierte el `.deb` de la
+  release en un paquete de pacman. Descárgalo en una carpeta vacía y ejecuta `makepkg -si`. También
+  vale la `.AppImage`. Al publicar una versión nueva hay que cambiar `pkgver` y `sha256sums`.
 - **Linux:** `scripts/linux.sh` lista las dependencias de Ubuntu/Debian, Fedora y Arch y compila los
   tres paquetes. Mejor en Ubuntu 22.04 (glibc antigua) para que funcionen en todas; sirve WSL.
 - **Android:** necesita Android Studio (SDK y NDK 27) y `rustup target add aarch64-linux-android
