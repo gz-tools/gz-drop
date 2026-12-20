@@ -6,8 +6,8 @@ Hermana de [GZ Downloader](https://github.com/gontzi/gz-downloader).
 **Plataformas:** Windows 10 y 11, Linux (Ubuntu, Debian, Mint, Fedora, openSUSE, Arch y el resto,
 con `.deb`, `.rpm` y `.AppImage` como GZ Downloader) y Android. Sin versión para Apple.
 
-> Estado: **prototipo del motor**. Aún no hay interfaz. Este repositorio contiene el motor de
-> transferencia en Rust, una CLI para probarlo y un banco de pruebas.
+> Estado: **app completa, sin publicar todavía**. Falta probarla entre dos dispositivos reales y
+> medirla contra LocalSend en una red de verdad (ver más abajo).
 
 ## Qué la hace distinta
 
@@ -16,24 +16,34 @@ con `.deb`, `.rpm` y `.AppImage` como GZ Downloader) y Android. Sin versión par
 - **Reanudación.** Cada bloque de 1 MiB lleva su hash BLAKE3; si se corta, el segundo envío solo
   manda lo que falta.
 - **Integridad verificada** bloque a bloque al recibir.
+- **Archivos pequeños en paquetes.** Hasta 256 archivos de ≤256 KiB viajan en un solo bloque:
+  el doble de archivos por segundo que enviándolos sueltos.
+- **Nunca sobrescribe.** Si un archivo ya está con el mismo tamaño, se compara su hash: si es igual
+  no se envía; si es distinto, llega como `nombre (1).ext`.
+- **Sabe con quién habla.** Cada dispositivo tiene un certificado fijo; al enviar se comprueba su
+  huella, y el receptor conoce la del emisor (así funcionan los favoritos).
+- **Habla LocalSend.** Ve y es visto por los dispositivos con LocalSend, y envía y recibe de ellos.
 - **Ligera.** Rust + Tauri: instalador pequeño y bajo consumo en reposo, para vivir en la bandeja.
 
 ## Motor (`motor/`)
 
 | Archivo | Qué hace |
 | --- | --- |
-| `protocolo.rs` | Manifiesto, respuesta, resumen y cabecera de bloque (44 bytes) |
-| `tls.rs` | Certificado autofirmado por dispositivo, QUIC con TLS 1.3 (rustls + ring) |
+| `protocolo.rs` | Manifiesto (con PIN y texto), respuesta, confirmación, resumen y cabecera de bloque (44 bytes) |
+| `tls.rs` | Identidad fija por dispositivo, huella BLAKE3 fijada al conectar, QUIC con TLS 1.3 (rustls + ring) |
 | `emisor.rs` | Recorre archivos, lee y firma bloques, los reparte por carriles y conexiones |
 | `receptor.rs` | Verifica y escribe bloques en paralelo, guarda el estado para reanudar |
 | `disco.rs` | Lectura/escritura posicional (Windows y Unix) y rutas seguras |
 
 Una transferencia:
 
-1. Conexión QUIC y stream de control: el emisor manda el **manifiesto** (rutas y tamaños).
-2. El receptor responde qué archivos ya tiene enteros y qué bloques tiene de envíos cortados.
+1. Conexión QUIC (comprobando la huella del receptor) y stream de control: el emisor manda el
+   **manifiesto** (rutas y tamaños, y el PIN si lo hay). Un texto va dentro del manifiesto y acaba ahí.
+2. El receptor responde qué bloques tiene de envíos cortados y el hash de los archivos que ya
+   tiene con el mismo tamaño; el emisor **confirma** cuáles son distintos (esos llegan como "(1)").
 3. El emisor abre `conexiones` conexiones y reparte `carriles` streams entre ellas. Cada bloque:
-   `[archivo u32][bloque u32][largo u32][blake3 32 B][datos]`.
+   `[archivo u32][bloque u32][largo u32][blake3 32 B][datos]`. Si `bloque` es `u32::MAX`, es un
+   paquete de archivos pequeños enteros seguidos, desde `archivo`.
 4. El receptor escribe en `nombre.gzpart` (archivos de varios bloques) o directamente con el
    nombre final (archivos de un bloque) y renombra al completar.
 5. Resumen final por el stream de control.
@@ -58,6 +68,10 @@ permitir el acceso en redes privadas.
 
 ## Resultados (20-12-2026, Windows 11, mismo equipo por 127.0.0.1)
 
+Última medida, con paquetes (`gzdrop bench --configs 8x4`): archivo grande **374 MiB/s**; 5.000
+pequeños **1.142 arch./s** en paquetes frente a 593 arch./s sueltos. Reanudación, archivos repetidos
+y huella falsa: correctos. La tabla de abajo es la medida inicial, sin paquetes.
+
 Datos: 1 archivo de 1 GiB y 5.000 archivos de 1–64 KiB en 50 carpetas.
 Referencia del disco con robocopy: 300 MiB/s el archivo grande, ~1.900 archivos/s los pequeños
 (8 hilos, Defender activo).
@@ -70,7 +84,7 @@ Referencia del disco con robocopy: 300 MiB/s el archivo grande, ~1.900 archivos/
 - **Archivo grande:** una conexión QUIC procesa sus paquetes en un solo núcleo, por eso más carriles
   no bastan. Repartirlos en 4 conexiones duplica la velocidad y llega al límite del disco.
   Por defecto: 8 carriles × 4 conexiones.
-- **Archivos pequeños:** ~1.000/s, la mitad que robocopy. Queda margen (ver pendientes).
+- **Archivos pequeños:** ~1.000/s sueltos; ~1.150/s en paquetes (robocopy: ~1.900/s).
 - **Reanudación:** con un corte al 50 % y un segundo envío, el archivo final es idéntico
   (hash completo comprobado). Se pierde lo que estaba en vuelo al cortarse (hasta ~250 MiB con
   las ventanas actuales), que se vuelve a enviar.
@@ -80,6 +94,9 @@ ida y vuelta cuesta milisegundos; aquí está la ventaja de no hacer una petici�
 prueba no la refleja. Tampoco se ha medido todavía contra LocalSend.
 
 ### Comparar con LocalSend (pendiente, hacen falta dos equipos)
+
+GZ Drop habla el protocolo de LocalSend, así que también se puede medir LocalSend → GZ Drop y
+GZ Drop → LocalSend, pero la comparación justa es LocalSend ↔ LocalSend contra GZ Drop ↔ GZ Drop:
 
 1. Mismos datos en ambos equipos: `gzdrop generar C:\gzdrop-datos`.
 2. LocalSend en ambos. Enviar `grande.bin` y luego la carpeta `pequenos`, cronometrando desde
@@ -98,40 +115,66 @@ npx tauri dev                       # desarrollo
 npx tauri build                     # instalador NSIS en Windows; .deb/.rpm/.AppImage en Linux
 ```
 
-Ya hace:
-- Te anuncias con el nombre del equipo; se puede cambiar el alias, y si lo dejas vacío vuelve al
-  nombre del equipo. Se guarda en `ajustes.json`, en la carpeta de configuración de la app.
-- Detecta si eres ordenador, portátil (por la batería) o móvil, y enseña el icono que corresponde.
-- "Cerca de ti": los dispositivos aparecen y desaparecen solos; también se puede buscar uno por su IP.
-- Para enviar: arrastra archivos o carpetas, o elígelos; luego pulsa en el dispositivo. Se ve el
-  progreso, la velocidad y lo que falta, y se puede cancelar.
-- Al recibir: aviso con quién envía y la lista de archivos para aceptar o rechazar. Si la ventana
-  no está delante, sale una notificación del sistema. Lo recibido va a `Descargas\GZ Drop`, una
-  carpeta que se puede cambiar.
+### Qué hace
 
-Probado el 20-12-2026 contra el receptor de la línea de comandos: la app lo encuentra, y la recepción
-funciona (aviso, aceptar, progreso y 4 archivos, 300 MiB en total, que llegan completos). Falta
-probar el envío desde la app.
+- **Dispositivos:** te anuncias con el nombre del equipo (se puede cambiar el alias; vacío vuelve al
+  nombre). Icono de ordenador, portátil o móvil. Aparecen y desaparecen solos; también por IP.
+  Estrella para favoritos. Los que usan LocalSend salen con su sello y se les envía igual.
+- **Enviar:** arrastra archivos o carpetas, elígelos, escribe un texto o pega el portapapeles, y
+  pulsa en el dispositivo. Progreso, velocidad, lo que falta y cancelar. Si el otro tiene PIN, lo pide.
+- **Compartir por enlace:** para quien no tiene la app. Sale una dirección y un QR; se descarga desde
+  el navegador de cualquier dispositivo de la red mientras el aviso está abierto.
+- **Recibir:** aviso con quién envía y la lista de archivos. En ajustes: preguntar siempre, aceptar
+  sin preguntar de favoritos o de todos, y PIN opcional. Los textos se ven en un aviso con botón de
+  copiar (o se copian solos). Notificación del sistema si la ventana no está delante.
+- **Historial** de lo enviado y recibido (300 últimos), con "Abrir carpeta" y "Copiar".
+- **Ajustes:** tema (sistema, claro, oscuro), idioma (español, inglés o el del sistema), bandeja,
+  iniciar con el sistema (arranca minimizada), compatibilidad con LocalSend, buscar actualizaciones.
+- **Escritorio:** se queda en la bandeja al cerrar; "Enviar con GZ Drop" en el menú contextual y en
+  "Enviar a" de Windows; abrir la app con archivos (o soltarlos en su icono) los añade a la lista.
+- **Actualizaciones** automáticas desde GitHub Releases, firmadas con la misma clave que GZ Downloader.
 
-## Pendiente
+### Probado (20-12-2026, en este equipo)
 
-**Motor**
-- Fijar la huella del certificado del dispositivo descubierto (ahora el canal va cifrado pero acepta
-  cualquier certificado) y token de sesión para asociar las conexiones extra.
-- Archivos pequeños: agrupar varios en un solo bloque y abrir/escribir con menos llamadas al sistema.
-- Ajustar ventanas QUIC según la red para perder menos al cortarse.
-- Comprobar el hash completo de archivos que "ya están" (ahora basta con que coincida el tamaño).
-- Descubrimiento: multicast + mDNS + escaneo de subred + QR con la IP como plan B.
-- Compatibilidad con el protocolo de LocalSend v2 para hablar con móviles que ya lo tienen.
+- App → receptor de la línea de comandos: 4 archivos, 300 MiB en 1,2 s, con la huella comprobada.
+  La carpeta llegó a la app como argumento (el camino de "Enviar con").
+- Línea de comandos → app: sin PIN y con PIN equivocado se rechaza; con el bueno, el texto aparece
+  en el aviso. Con "aceptar todo", 300 MiB sin preguntar a 301 MiB/s.
+- API de LocalSend v2 contra la app (curl): `register`, PIN malo → 401, `prepare-upload`, `upload`,
+  repetir subida → 403, texto → 204. Lo recibido y el historial, correctos.
+- Descubrimiento de LocalSend: un dispositivo LocalSend simulado que se anuncia por multidifusión
+  recibe el `register` de la app por HTTPS.
+- Compartir por enlace: prueba automática (`cargo test -p gz-drop enlace`).
+- Recepción desde la app (ronda anterior): aviso, aceptar, progreso y 300 MiB completos.
 
-**App (Tauri 2)**
-- Escritorio: Windows (instalador NSIS), Linux (`.deb`, `.rpm`, `.AppImage`), bandeja del sistema,
-  "Enviar con GZ Drop" en el menú contextual, actualización automática como GZ Downloader.
-- Android: app con Tauri 2, permisos de almacenamiento y recepción con la app en segundo plano
-  (servicio en primer plano con notificación).
-- Funciones de LocalSend que faltan: favoritos, texto y portapapeles, compartir por enlace al
-  navegador, recepción rápida (aceptar sin preguntar), PIN opcional, historial, iniciar con el
-  sistema, selector de tema (ahora sigue al del sistema), inglés.
+**Falta probar con dos dispositivos reales:** una red de verdad (Wi‑Fi y cable), Android con otro
+equipo, y LocalSend real a ambos lados (en este PC no se puede abrir LocalSend a la vez que la app,
+porque los dos usan el puerto 53317).
+
+## Compilar y publicar
+
+```powershell
+npm install
+npx tauri dev                       # desarrollo
+npx tauri build                     # instalador NSIS (Windows) o .deb/.rpm/.AppImage (Linux)
+npm run publicar -- "Qué cambia"    # compila firmado y sube a GitHub Releases (como GZ Downloader)
+```
+
+- **Linux:** `scripts/linux.sh` lista las dependencias de Ubuntu/Debian, Fedora y Arch y compila los
+  tres paquetes. Mejor en Ubuntu 22.04 (glibc antigua) para que funcionen en todas; sirve WSL.
+- **Android:** necesita Android Studio (SDK y NDK 27) y `rustup target add aarch64-linux-android
+  armv7-linux-androideabi x86_64-linux-android`. `npm run android:apk` (o
+  `npx tauri android build --debug --apk --target aarch64` para probar). Para publicar hace falta un
+  almacén de claves de firma propio (no incluido).
+- **Firma de actualizaciones:** `~/.tauri/urraca.key`, fuera del repositorio. Sin ella `tauri build`
+  funciona igual pero no genera los `.sig`.
+
+### Límites en Android
+
+- Elegir archivos: el selector de Android devuelve direcciones `content://`, que el motor aún no
+  sabe leer. Recibir, textos y portapapeles funcionan; enviar archivos desde el móvil, todavía no.
+- Recibir con la app cerrada o en segundo plano necesitará un servicio en primer plano.
+- Sin bandeja, sin inicio con el sistema, sin actualizaciones automáticas (se instala el APK nuevo).
 
 ## Icono
 
