@@ -201,7 +201,7 @@ pub async fn compartidos(app: &AppHandle) -> Compartido {
 // usan Windows y Linux (su campo "android" es el nombre del APK), se descarga el APK y se abre el
 // instalador del sistema. Android solo acepta la actualización si está firmada con la misma clave.
 
-const REPO: &str = "gontzi/gz-drop";
+const REPO: &str = "gz-tools/gz-drop";
 
 fn version(v: &str) -> (u64, u64, u64) {
     let mut p = v.trim().trim_start_matches('v').split(['.', '-']).map(|x| x.parse().unwrap_or(0));

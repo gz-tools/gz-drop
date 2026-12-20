@@ -5,13 +5,13 @@ pkgver=0.2.1
 pkgrel=1
 pkgdesc="Envía archivos entre tus dispositivos de la misma red. Compatible con LocalSend."
 arch=('x86_64')
-url="https://github.com/gontzi/gz-drop"
+url="https://github.com/gz-tools/gz-drop"
 license=('custom')
 depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'hicolor-icon-theme')
 provides=('gz-drop')
 conflicts=('gz-drop')
 options=('!strip' '!debug')
-source=("https://github.com/gontzi/gz-drop/releases/download/v${pkgver}/GZ-Drop_${pkgver}_amd64.deb")
+source=("https://github.com/gz-tools/gz-drop/releases/download/v${pkgver}/GZ-Drop_${pkgver}_amd64.deb")
 sha256sums=('cae5774ce8da61262e4c85b5614efa61e61917cfcb6b79c06272e62c3b35825b')
 noextract=("GZ-Drop_${pkgver}_amd64.deb")
 
