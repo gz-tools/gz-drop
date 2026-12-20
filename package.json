@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "publicar": "node scripts/publicar.mjs",
+    "android:apk": "tauri android build --apk --target aarch64 armv7 x86_64",
+    "linux": "bash scripts/linux.sh"
   },
   "dependencies": {
     "@fontsource-variable/gabarito": "^5.3.1",

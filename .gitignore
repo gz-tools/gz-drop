@@ -3,3 +3,4 @@
 *.gzpart.estado
 /node_modules
 /dist
+/instalador

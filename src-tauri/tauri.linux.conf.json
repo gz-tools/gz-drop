@@ -1,9 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["appimage", "deb", "rpm"],
-    "category": "Utility",
-    "shortDescription": "Envía archivos entre tus dispositivos",
-    "longDescription": "Envía archivos y carpetas entre los dispositivos de tu red local, sin cables, sin cuentas y sin servidor."
+    "targets": ["appimage", "deb", "rpm"]
   }
 }

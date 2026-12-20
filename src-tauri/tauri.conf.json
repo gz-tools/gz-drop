@@ -13,11 +13,12 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "GZ Drop",
         "width": 1040,
-        "height": 720,
+        "height": 740,
         "minWidth": 720,
-        "minHeight": 520,
+        "minHeight": 540,
         "backgroundColor": "#0b1e3f"
       }
     ],
@@ -28,12 +29,23 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "createUpdaterArtifacts": false,
+    "publisher": "gontzi",
+    "category": "Utility",
+    "shortDescription": "Envía archivos entre tus dispositivos",
+    "longDescription": "Envía archivos, carpetas y textos entre los dispositivos de tu red local, sin cables, sin cuentas y sin servidor.",
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico",
         "installMode": "currentUser",
-        "languages": ["Spanish"]
+        "languages": ["Spanish", "English"],
+        "displayLanguageSelector": false,
+        "installerHooks": "./windows/ganchos.nsh"
       }
+    },
+    "linux": {
+      "deb": { "desktopTemplate": "./linux/gz-drop.desktop" },
+      "rpm": { "desktopTemplate": "./linux/gz-drop.desktop" }
     },
     "icon": [
       "icons/32x32.png",
@@ -42,5 +54,12 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRDQjlFRjZERTVBQkIyMDIKUldRQ3NxdmxiZSs1VENzbExDMWxFVlEzVEYrd0Z5K1VNNUJ3UGdhSXdYQWZNOEtmSVBFOENFYUgK",
+      "endpoints": ["https://github.com/gontzi/gz-drop/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
   }
 }

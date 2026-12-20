@@ -1,0 +1,13 @@
+[Desktop Entry]
+Categories={{categories}}
+Comment={{comment}}
+Exec={{exec}} %F
+StartupWMClass={{exec}}
+Icon={{icon}}
+Name={{name}}
+GenericName=Enviar archivos
+GenericName[en]=Send files
+Keywords=enviar;compartir;archivos;red;localsend;airdrop;send;share;files;
+Terminal=false
+Type=Application
+MimeType=application/octet-stream;
