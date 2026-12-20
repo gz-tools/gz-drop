@@ -14,8 +14,25 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Clave de firma de GZ Drop, fuera del repositorio: ~/.android/gz-drop-keystore.properties
+// (storeFile, keyAlias, password). Sin ella el APK de release sale sin firmar.
+val firma = Properties().apply {
+    val f = File(System.getProperty("user.home"), ".android/gz-drop-keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
 android {
     compileSdk = 37
+    if (firma.getProperty("storeFile") != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(firma.getProperty("storeFile"))
+                storePassword = firma.getProperty("password")
+                keyAlias = firma.getProperty("keyAlias")
+                keyPassword = firma.getProperty("password")
+            }
+        }
+    }
     namespace = "dev.gontzi.gzdrop"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
@@ -39,6 +56,7 @@ android {
             }
         }
         getByName("release") {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             optimization {
                enable = true
             }
