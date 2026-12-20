@@ -1,7 +1,7 @@
 # Paquete de GZ Drop para Arch Linux y derivadas (Manjaro, EndeavourOS…), hecho a partir del .deb
 # de la release. Para instalarlo, en la carpeta de este archivo:  makepkg -si
 pkgname=gz-drop-bin
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc="Envía archivos entre tus dispositivos de la misma red. Compatible con LocalSend."
 arch=('x86_64')
@@ -12,7 +12,7 @@ provides=('gz-drop')
 conflicts=('gz-drop')
 options=('!strip' '!debug')
 source=("https://github.com/gz-tools/gz-drop/releases/download/v${pkgver}/GZ-Drop_${pkgver}_amd64.deb")
-sha256sums=('cae5774ce8da61262e4c85b5614efa61e61917cfcb6b79c06272e62c3b35825b')
+sha256sums=('328307db04808f08e23da9739df25d80bff9d10372319fab9088c5d9373b09ef')
 noextract=("GZ-Drop_${pkgver}_amd64.deb")
 
 package() {
