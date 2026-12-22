@@ -10,6 +10,10 @@
   </head>
   <body>
     <header>
+      <div class="nubes" aria-hidden="true">
+        <svg viewBox="0 0 200 70"><use href="#nube" /></svg><svg viewBox="0 0 200 70"><use href="#nube" /></svg>
+        <svg viewBox="0 0 200 70"><use href="#nube" /></svg><svg viewBox="0 0 200 70"><use href="#nube" /></svg>
+      </div>
       <div class="arriba">
         <span class="nombre-app">GZ Drop</span>
         <div class="yo">
@@ -23,36 +27,9 @@
       </div>
       <div class="escena">
         <div class="posada">
-          <div class="percha">
-            <i class="onda"></i><i class="onda"></i>
-            <svg id="ave" viewBox="30 82 462 362" aria-hidden="true">
-              <g class="bird">
-                <g stroke="#13211d" stroke-width="10" stroke-linecap="round"><path d="M270 386v40M306 382v44" /></g>
-                <path class="tail" d="M214 300 40 372 132 350 58 432 246 336Z" fill="#1b3c8f" stroke="#13211d" stroke-width="12" stroke-linejoin="round" />
-                <path d="M196 350C254 412 362 398 380 262L290 300Z" fill="#fff" />
-                <g class="cabeza">
-                  <path d="M374 184c0-52-38-90-90-90-48 0-82 34-92 82-12 56-38 100-80 142 42 30 96 38 144 24 72-22 118-86 118-158Z" fill="#1b3c8f" />
-                  <path d="M332 204c24 6 42 24 44 54-26 18-62 14-84-6 20-10 34-26 40-48Z" fill="#e8553e" />
-                  <path d="M344 112c14 8 24 20 30 34l-24 4c-2-14-4-26-6-38Z" fill="#e8553e" />
-                  <path d="M370 150 414 168 370 184Z" fill="#13211d" stroke="#13211d" stroke-width="8" stroke-linejoin="round" />
-                </g>
-                <g class="wing">
-                  <path d="M330 228 120 334 242 304Z" fill="#fff" stroke="#13211d" stroke-width="8" stroke-linejoin="round" />
-                  <path d="M330 228 242 304 226 352Z" fill="#cfe5ff" stroke="#13211d" stroke-width="8" stroke-linejoin="round" />
-                </g>
-                <g class="letter">
-                  <rect x="384" y="168" width="70" height="48" rx="7" fill="#fff" stroke="#13211d" stroke-width="7" />
-                  <path d="M388 174 419 196 450 174" fill="none" stroke="#13211d" stroke-width="7" stroke-linejoin="round" />
-                </g>
-                <g class="ojo">
-                  <circle cx="300" cy="160" r="24" fill="#fff" />
-                  <circle class="pupil" cx="304" cy="160" r="12" fill="#13211d" />
-                  <path class="lid" style="transform-origin:300px 134px" d="M274 160a26 26 0 0 1 52 0Z" fill="#13211d" />
-                  <path class="nap" d="M281 158q19 18 38 0" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" />
-                </g>
-              </g>
-            </svg>
-          </div>
+          <div class="percha" id="percha"><i class="onda"></i><i class="onda"></i><i class="onda"></i><span class="zzz" aria-hidden="true"><i>z</i><i>z</i><i>z</i></span></div>
+          <svg id="ruta" aria-hidden="true"><path pathLength="1" class="toda" /><path pathLength="1" class="hecha" /></svg>
+          <span id="parada" aria-hidden="true"></span>
           <h1 id="voz" aria-live="polite"></h1>
         </div>
         <div id="zona">
@@ -253,5 +230,69 @@
         <button type="button" class="quieto peligro solo-escritorio" id="aj-salir" data-t="aj_salir"></button>
       </div>
     </dialog>
+    <!-- La golondrina: una sola, en una capa sobre toda la ventana. La mueve src/ave.ts. -->
+    <div id="volador" popover="manual" aria-hidden="true">
+      <svg width="0" height="0">
+        <defs>
+          <path id="nube" d="M24 70a22 22 0 0 1 4-43 34 34 0 0 1 62-9 27 27 0 0 1 44 12 20 20 0 0 1 34 6 17 17 0 0 1 8 34Z" />
+          <!-- La silueta del cuerpo entra por debajo de la cabeza: gire como gire, no se abre el cuello. -->
+          <path id="silueta" d="M244 120C212 136 194 160 194 188 191 236 166 286 136 322 126 336 134 345 150 347 166 349 182 350 196 350 254 412 362 398 380 268 384 238 382 212 373 184 366 160 340 140 310 130Z" />
+          <clipPath id="en-cuerpo"><use href="#silueta" /></clipPath>
+          <clipPath id="en-ave"><use href="#silueta" /><circle class="bola-recorte" cx="284" cy="184" r="90" /></clipPath>
+          <clipPath id="en-ojo"><circle cx="300" cy="160" r="25" /></clipPath>
+          <clipPath id="en-cabeza"><circle cx="284" cy="184" r="90" /></clipPath>
+          <g id="sobre" stroke="#13211d" stroke-width="7" stroke-linejoin="round">
+            <rect width="92" height="62" rx="8" fill="#fff" />
+            <path d="M4 5 46 36 88 5" fill="none" />
+            <circle cx="46" cy="36" r="10" fill="#e8553e" stroke-width="5" />
+          </g>
+        </defs>
+      </svg>
+      <svg id="estela"><path /></svg>
+      <svg id="ave" viewBox="0 0 512 512" data-ojo="">
+        <g class="todo">
+          <g class="patas" stroke="#13211d" stroke-width="10" stroke-linecap="round" fill="none"><path d="M270 380v44M306 376v48M258 426h26M294 426h26" /></g>
+          <g class="respira">
+            <g class="cuerpo">
+              <g class="cola">
+                <path d="M214 300 40 372 132 350 58 432 246 336Z" fill="#1b3c8f" stroke="#13211d" stroke-width="12" stroke-linejoin="round" />
+              </g>
+              <g class="ala-lejos">
+                <path d="M30 14C40-70-14-180-128-250-112-206-108-188-106-170L-132-168C-112-134-106-116-102-98L-124-92C-100-54-84-22-58 18Z" fill="#142c6b" stroke="#13211d" stroke-width="9" stroke-linejoin="round" />
+              </g>
+              <use href="#silueta" fill="#fff" />
+              <path clip-path="url(#en-cuerpo)" d="M90 80H420V258L382 262C358 300 316 326 256 342 208 354 160 352 100 340Z" fill="#1b3c8f" />
+              <g class="plegada">
+                <path d="M330 228 120 334 242 304Z" fill="#fff" stroke="#13211d" stroke-width="8" stroke-linejoin="round" />
+                <path d="M330 228 242 304 226 352Z" fill="#cfe5ff" stroke="#13211d" stroke-width="8" stroke-linejoin="round" />
+              </g>
+              <circle class="bola" cx="284" cy="184" r="90" fill="#1b3c8f" />
+              <g clip-path="url(#en-ave)">
+                <path class="garganta" d="M334 200L480 204 480 262C410 290 318 280 290 252 312 242 328 226 334 200Z" fill="#e8553e" />
+              </g>
+              <g class="cabeza">
+                <path clip-path="url(#en-cabeza)" d="M342 100C360 112 376 128 384 146L350 150C348 136 346 122 336 104Z" fill="#e8553e" />
+                <g class="carta"><use href="#sobre" x="-22" y="-6" /></g>
+                <g fill="#13211d" stroke="#13211d" stroke-width="8" stroke-linejoin="round">
+                  <path class="pico-abajo" d="M356 166 406 170 360 186Z" />
+                  <path class="pico-arriba" d="M358 148 414 168 356 172Z" />
+                </g>
+                <g class="ojo">
+                  <circle cx="300" cy="160" r="24" fill="#fff" />
+                  <circle class="pupil" cx="304" cy="160" r="12" fill="#13211d" />
+                  <g clip-path="url(#en-ojo)"><rect class="lid" style="transform-origin: 300px 134px" x="272" y="134" width="56" height="52" fill="#10245c" /></g>
+                  <path class="nap" d="M281 158q19 18 38 0" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" />
+                  <path class="risa" d="M281 168q19-20 38 0" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" />
+                </g>
+              </g>
+              <g class="ala-cerca">
+                <path d="M34 14C42-76-14-190-136-262-118-214-114-196-112-176L-140-174C-118-138-112-120-108-100L-132-94C-106-56-90-22-64 20Z" fill="#fff" stroke="#13211d" stroke-width="9" stroke-linejoin="round" />
+                <path d="M34 14C42-76-14-190-136-262-66-176-44-86-64 20Z" fill="#cfe5ff" stroke="#13211d" stroke-width="7" stroke-linejoin="round" />
+              </g>
+            </g>
+          </g>
+        </g>
+      </svg>
+    </div>
   </body>
 </html>

@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { $, archivos, el, fecha, iconos, numero, tamano, tiempo } from "./dom";
 import { elegirIdioma, t, textoError } from "./i18n";
-import { destellar, enVuelo, siestas, volar } from "./vuelo";
+import * as ave from "./ave";
 
 type Tipo = "escritorio" | "portatil" | "movil" | "tablet";
 interface Dispositivo { id: string; alias: string; tipo: Tipo; ip: string; puerto: number; huella: string; protocolo: "gzdrop" | "localsend"; favorito: boolean }
@@ -188,6 +188,10 @@ let encima = false;
 let buscandoIp = false;
 /** Lo recibido que aún trae en el pico, de vuelta a casa. */
 let trayendo: Fila | null = null;
+/** El envío al que acompaña volando: uno cada vez; los demás solo se cuentan. */
+let guia: Fila | null = null;
+/** Los diálogos que son cosa suya: se posa encima. */
+const SUYOS = ["solicitud", "texto-recibido", "pedir-pin", "enlace"];
 let frase: string | null = null;
 let fraseReloj = 0;
 
@@ -201,6 +205,8 @@ function voz(): string {
   if (trayendo) return t("voz_trayendo", { d: trayendo.quien });
   if (abierto("pedir-pin") && filaPin) return t("voz_pin", { d: filaPin.quien });
   const a = activas();
+  // Ya ha acabado, pero ella aún va de camino.
+  if (!a.length && guia) return t(guia.sentido === "sale" ? "voz_volando" : "voz_trayendo", { d: guia.quien });
   if (a.length > 1) return t("voz_varias", { n: a.length });
   if (a.length === 1) {
     const f = a[0];
@@ -218,11 +224,28 @@ function voz(): string {
 function humor() {
   const a = activas();
   const b = document.body.classList;
-  b.toggle("reposo", !hayAlgo() && filas.size === 0 && !encima);
+  const viaje = a.length > 0 || guia !== null;
+  const buscando = (buscandoIp || dispositivos.length === 0) && !viaje && !frase && !encima;
+  const destino = guia ?? a[0];
+  // Con algo encima no cambia de tamaño: se mueve ella, no la barra donde se suelta.
+  b.toggle("reposo", !hayAlgo() && filas.size === 0);
   b.toggle("encima", encima);
-  b.toggle("buscando-red", (buscandoIp || dispositivos.length === 0) && a.length === 0 && !frase && !encima);
+  b.toggle("buscando-red", buscando);
+  b.toggle("viaje", viaje);
+  b.toggle("llamando", viaje && !guia);
+  if (destino) {
+    const tipo = dispositivos.find((d) => d.ip === destino.ip)?.tipo ?? "escritorio";
+    if ($("parada").dataset.tipo !== tipo) {
+      $("parada").dataset.tipo = tipo;
+      $("parada").innerHTML = iconos[tipo];
+    }
+  }
+  const sitio = SUYOS.map((id) => $<HTMLDialogElement>(id)).find((d) => d.open) ?? null;
+  sitio?.classList.add("con-ave");
   $("limpiar").hidden = a.length === filas.size;
-  b.toggle("lleva", a.some((f) => f.sentido === "sale" || f.recogido) || abierto("enlace") || trayendo !== null);
+  // El sobre: lo que has elegido, lo que está saliendo o lo que te traen.
+  const lleva = a.some((f) => f.sentido === "sale" || f.recogido) || abierto("enlace") || abierto("solicitud") || trayendo !== null || (hayAlgo() && !frase);
+  ave.contar({ lleva, buscando, sitio });
   const texto = voz();
   if ($("voz").textContent !== texto) $("voz").textContent = texto;
 }
@@ -238,70 +261,87 @@ function decir(texto: string, ms = 2800) {
   humor();
 }
 
-function salta() {
-  document.body.classList.remove("happy");
-  void document.body.offsetWidth;
-  document.body.classList.add("happy");
-}
-function tiembla() {
-  document.body.classList.add("nervous");
-  setTimeout(() => document.body.classList.remove("nervous"), 1400);
-}
-$("ave").addEventListener("animationend", (e) => {
-  if ((e as AnimationEvent).animationName === "hop") document.body.classList.remove("happy");
-});
-
 /** La tarjeta del aparato en "Cerca de ti"; si no está, la sección entera. */
 function tarjeta(f: Fila): Element | null {
   return document.querySelector(`.disp[data-ip="${CSS.escape(f.ip)}"]`) ?? $("cerca");
 }
 
+/** Acompaña un envío por el cielo, si no está ya con otro. */
+function seguir(f: Fila, p: number) {
+  if (!guia && !trayendo) {
+    guia = f;
+    if (f.sentido === "sale") ave.salir();
+    else f.vuelo = recoger(f);
+    humor();
+  }
+  if (guia === f) ave.avance(p);
+}
+
 async function entregar(f: Fila) {
-  decir(t("voz_volando", { d: f.quien }), 4000);
-  await volar("entregar", tarjeta(f));
-  salta();
-  decir(t("voz_entregado"));
+  const entregado = () => {
+    ave.destellar(tarjeta(f));
+    decir(t("voz_entregado"));
+  };
+  guia ??= f;
+  if (guia !== f) {
+    entregado();
+    return;
+  }
+  humor();
+  await ave.entregar(entregado);
+  guia = null;
+  humor();
 }
 
 async function recoger(f: Fila) {
-  if (f.recogido) return;
-  f.recogido = false;
-  mirar(tarjeta(f));
-  await volar("recoger", tarjeta(f));
+  await ave.recoger();
   f.recogido = true;
   humor();
 }
 
-function traido(f: Fila) {
+async function traido(f: Fila) {
+  if (!guia) {
+    guia = f;
+    f.vuelo = recoger(f);
+  }
+  if (guia === f) {
+    trayendo = f;
+    humor();
+    await f.vuelo;
+    await ave.traer(() => recibido(f));
+    guia = null;
+    humor();
+  } else {
+    recibido(f);
+    ave.saltar();
+  }
+}
+
+function recibido(f: Fila) {
   f.recogido = false;
   if (trayendo === f) trayendo = null;
-  destellar($("zona"));
-  salta();
+  ave.destellar($("zona"));
   decir(t("voz_recibido"));
 }
 
+/** El envío no ha llegado: si iba con él, da media vuelta. */
+async function dejar(f: Fila) {
+  f.recogido = false;
+  if (guia !== f) return;
+  await ave.abortar();
+  guia = null;
+  humor();
+}
+
 function fallo(texto: string) {
-  tiembla();
+  ave.negar();
   decir(texto);
 }
 
-// Sigue con la mirada el puntero, el dedo o el aparato con el que habla.
-function mirarA(x: number, y: number) {
-  const b = $("ave").getBoundingClientRect();
-  if (!b.width) return;
-  const dx = x - (b.left + b.width * 0.584), dy = y - (b.top + b.height * 0.215), d = Math.hypot(dx, dy) || 1;
-  const k = Math.min(1, d / 120) * 11;
-  document.querySelector<SVGElement>("#ave .pupil")!.style.transform = `translate(${(dx / d) * k - 4}px, ${(dy / d) * k}px)`;
-}
-function mirar(sitio: Element | null) {
-  if (!sitio) return;
-  const r = sitio.getBoundingClientRect();
-  mirarA(r.left + r.width / 2, r.top + r.height / 2);
-}
-document.addEventListener("pointermove", (e) => mirarA(e.clientX, e.clientY));
-document.addEventListener("pointerdown", (e) => mirarA(e.clientX, e.clientY));
+document.addEventListener("pointermove", (e) => ave.mirarA(e.clientX, e.clientY));
+document.addEventListener("pointerdown", (e) => ave.mirarA(e.clientX, e.clientY));
 
-siestas(() => activas().length > 0 || enVuelo());
+ave.siestas(() => activas().length > 0 || ave.enVuelo());
 
 $("vaciar").onclick = () => {
   salida = [];
@@ -338,6 +378,8 @@ getCurrentWebview().onDragDropEvent((e) => {
   if (p.type === "enter" || p.type === "over") encima = true;
   else encima = false;
   if (encima !== antes) humor();
+  if (p.type === "enter" || p.type === "over") ave.perseguir({ x: p.position.x / devicePixelRatio, y: p.position.y / devicePixelRatio });
+  else ave.perseguir(null);
   if (p.type === "drop") anadir(p.paths);
 });
 
@@ -479,7 +521,7 @@ $<HTMLFormElement>("ip-form").onsubmit = async (e) => {
       buscandoIp = false;
       const hay = dispositivos.some((d) => d.ip === ip);
       avisoIp.textContent = hay ? t("ip_encontrado") : t("ip_no", { apps: apps() });
-      if (hay) salta();
+      if (hay) ave.saltar();
       humor();
     }, 2500);
   } catch (err) {
@@ -531,6 +573,7 @@ function progreso(f: Fila, bytes: number, total: number) {
   const p = total ? Math.min(100, (bytes / total) * 100) : 0;
   f.barra.style.width = `${p}%`;
   f.pct.textContent = `${Math.floor(p)} %`;
+  seguir(f, p / 100);
   const partes = [`${tamano(bytes)} ${t("de")} ${tamano(total)}`];
   if (vel > 0) partes.push(`${tamano(vel)}/s`, `${t("quedan")} ${tiempo((total - bytes) / vel)}`);
   f.estado.textContent = partes.join(" · ");
@@ -542,6 +585,7 @@ function terminar(f: Fila, texto: string, bien: boolean) {
   f.li.classList.toggle("hecha", bien);
   f.li.classList.toggle("mal", !bien);
   if (bien) f.barra.style.width = "100%";
+  else dejar(f);
   f.pct.textContent = "";
   humor();
   f.acciones.replaceChildren();
@@ -625,8 +669,8 @@ listen<EventoEnvio>("envio", ({ payload: e }) => {
   f.fase = e.fase;
   switch (e.fase) {
     case "conectando": f.estado.textContent = t("conectando"); break;
-    case "esperando": f.estado.textContent = t("esperando"); break;
-    case "enviando": progreso(f, e.bytes, e.total); if (cambia) mirar(tarjeta(f)); break;
+    case "esperando": f.estado.textContent = t("esperando"); ave.mirar($("parada")); break;
+    case "enviando": progreso(f, e.bytes, e.total); break;
     case "hecho": terminar(f, t("enviado"), true); entregar(f); break;
     case "rechazado": terminar(f, t("dijo_no"), false); fallo(t("voz_rechazado", { d: f.quien })); break;
     case "cancelado":
@@ -645,8 +689,8 @@ listen<EventoRecibo>("recepcion", ({ payload: e }) => {
   if (!f || f.terminada) return;
   f.fase = e.fase;
   switch (e.fase) {
-    case "recibiendo": progreso(f, e.bytes, e.total); f.vuelo ??= recoger(f); break;
-    case "hecho": terminar(f, t("recibido"), true); trayendo = f; humor(); (f.vuelo ?? recoger(f)).then(() => traido(f)); break;
+    case "recibiendo": progreso(f, e.bytes, e.total); break;
+    case "hecho": terminar(f, t("recibido"), true); traido(f); break;
     case "cancelado": terminar(f, t("cancelado"), false); decir(t("voz_cancelado")); break;
     // Lo de LocalSend no se puede retomar: llega entero o nada.
     case "error": terminar(f, t(e.id.startsWith("ls") ? "se_corto_ls" : "se_corto"), false); fallo(t("voz_camino")); break;
@@ -686,7 +730,6 @@ function mostrarSolicitud() {
   $("sol-archivos").replaceChildren(...items);
   if (!dialogo.open) dialogo.showModal();
   humor();
-  mirar(dialogo);
   $("sol-si").focus();
 }
 
@@ -772,7 +815,7 @@ $("tr-copiar").onclick = async () => {
 listen<TextoRecibido>("texto", ({ payload }) => {
   textos.push(payload);
   if (textos.length === 1) mostrarTexto();
-  salta();
+  ave.saltar();
   decir(t("voz_texto"));
 });
 
@@ -998,8 +1041,10 @@ function aviso(texto: string) {
 document.querySelectorAll("dialog").forEach((d) => d.addEventListener("close", () => humor()));
 
 listen<Dispositivo[]>("dispositivos", ({ payload }) => {
+  const nuevo = payload.some((d) => !vistos.has(d.id));
   dispositivos = payload;
   pintarDispositivos();
+  if (nuevo && !ave.enVuelo()) ave.saltar();
 });
 listen<string[]>("anadir", ({ payload }) => anadir(payload));
 

@@ -54,8 +54,16 @@ button:disabled { opacity: 0.55; }
 input::placeholder, textarea::placeholder { color: var(--flojo); opacity: 1; }
 input[type="radio"], input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--marca); margin: 0; flex: none; }
 
-/* ---------- Cabecera: la golondrina posada en la barra ---------- */
-header { background: var(--cielo); color: var(--tinta); padding: max(10px, env(safe-area-inset-top)) var(--pad) 22px; display: grid; gap: 2px; }
+/* ---------- Cabecera: el cielo de la golondrina, posada en la barra ---------- */
+header > * { position: relative; }
+.nubes { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.nubes svg { position: absolute; left: 0; width: 220px; fill: #fff; opacity: 0.34; animation: nube 90s linear infinite; }
+.nubes svg:nth-child(1) { top: 16%; animation-delay: -30s; }
+.nubes svg:nth-child(2) { top: 48%; width: 340px; opacity: 0.22; animation-duration: 130s; animation-delay: -20s; }
+.nubes svg:nth-child(3) { top: 6%; width: 130px; animation-duration: 110s; animation-delay: -88s; }
+.nubes svg:nth-child(4) { top: 62%; width: 180px; opacity: 0.28; animation-delay: -72s; }
+@keyframes nube { from { transform: translateX(100vw); } to { transform: translateX(-360px); } }
+header { position: relative; transition: background-color 900ms ease; background: var(--cielo); color: var(--tinta); padding: max(10px, env(safe-area-inset-top)) var(--pad) 22px; display: grid; gap: 2px; }
 header :focus-visible { outline-color: var(--tinta); }
 .arriba { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .nombre-app { font-weight: 800; font-size: 17px; letter-spacing: -0.01em; }
@@ -69,11 +77,30 @@ header :focus-visible { outline-color: var(--tinta); }
 @media (hover: hover) { #alias-form button:hover:not(:disabled) { background: var(--tinta-clara); } }
 
 .escena { width: 100%; max-width: 1080px; margin-inline: auto; }
-.posada { display: flex; align-items: flex-end; gap: 14px; padding-left: 18px; }
-.percha { position: relative; flex: none; display: flex; }
-#ave { width: 104px; flex: none; display: block; overflow: visible; margin-bottom: -1px; }
-#voz { font-size: 28px; line-height: 1.05; font-weight: 800; letter-spacing: -0.02em; padding-bottom: 20px; text-wrap: balance; }
+.posada { position: relative; display: flex; align-items: flex-end; gap: 18px; padding-left: 14px; }
+/* El hueco donde se posa; el pájaro va en #volador, por encima de todo. */
+.percha { position: relative; flex: none; width: 168px; aspect-ratio: 462 / 346; }
+#voz { position: relative; z-index: 1; font-size: 38px; line-height: 1; font-weight: 800; letter-spacing: -0.03em; padding-bottom: 30px; text-wrap: balance; }
 
+/* De viaje: el cielo se abre y el vuelo es la barra de progreso. */
+#ruta, #parada { display: none; }
+.viaje .posada { height: clamp(200px, 34vh, 270px); }
+.viaje .percha { width: 176px; }
+.viaje #voz { position: absolute; left: 0; top: 4px; right: 0; padding: 0; }
+.viaje #ruta { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+#ruta path { fill: none; stroke: #fff; stroke-linecap: round; }
+#ruta .toda { stroke-width: 5; stroke-dasharray: 0.004 0.02; opacity: 0.8; }
+#ruta .hecha { stroke-width: 10; }
+.viaje #parada {
+  position: absolute; right: 14px; bottom: 34px; width: 92px; height: 92px; border-radius: 28px; display: grid; place-items: center;
+  background: #fff; color: var(--azul); border: 5px solid var(--tinta);
+}
+#parada svg { width: 52px; height: 52px; }
+#parada::after { content: ""; position: absolute; inset: -5px; border-radius: 28px; border: 4px solid #fff; opacity: 0; }
+.llamando #parada::after { animation: llama 1.5s ease-out infinite; }
+@keyframes llama { from { opacity: 0.9; transform: scale(1); } to { opacity: 0; transform: scale(1.55); } }
+
+#zona { position: relative; z-index: 1; }
 /* La barra blanca es "tu equipo": aquí se sueltan y se eligen las cosas. */
 #zona {
   display: flex; align-items: center; gap: 8px; background: #fff; color: var(--tinta);
@@ -94,10 +121,10 @@ header :focus-visible { outline-color: var(--tinta); }
 .encima #zona { outline: 4px dashed var(--tinta); outline-offset: 4px; }
 
 /* En reposo (nada elegido ni en marcha) el pájaro y su frase son lo protagonista. */
-.reposo header { padding-bottom: 7vh; }
-.reposo .escena { max-width: 860px; }
-.reposo #ave { width: clamp(190px, 30vw, 300px); }
-.reposo .posada { gap: 22px; padding-left: 26px; }
+.reposo header { padding-bottom: 5vh; }
+.reposo .escena { max-width: 940px; }
+.reposo .percha { width: clamp(250px, 40vw, 400px); }
+.reposo .posada { gap: 46px; padding-left: 14px; }
 .reposo #voz { font-size: clamp(42px, 7.2vw, 76px); line-height: 0.95; letter-spacing: -0.035em; padding-bottom: 46px; }
 .reposo #zona { min-height: 72px; }
 .reposo #suelta { font-size: 20px; }
@@ -105,45 +132,55 @@ header :focus-visible { outline-color: var(--tinta); }
 .reposo .pista:not([hidden]) ~ #consejo { display: none; }
 @media (max-height: 680px) {
   .reposo #voz { font-size: clamp(36px, 6vw, 52px); padding-bottom: 32px; }
-  .reposo #ave { width: clamp(150px, 24vw, 200px); }
+  .reposo .percha { width: clamp(210px, 32vw, 290px); }
   .reposo header { padding-bottom: 3vh; }
   .reposo #consejo { display: none; }
 }
 
-/* ---------- Los humores de la golondrina (los de la urraca) ---------- */
-.bird { transform-origin: 283px 438px; transition: transform 320ms var(--ease-out); }
+/* ---------- La golondrina (el movimiento, en src/ave.ts) ---------- */
+#volador {
+  display: block; position: fixed; inset: 0; z-index: 10; width: 100vw; height: 100vh; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; background: none; overflow: hidden; pointer-events: none;
+}
+#volador svg { position: absolute; overflow: visible; }
+#ave { left: -288px; top: -426px; width: 512px; height: 512px; transform-origin: 288px 426px; }
+#estela { inset: 0; width: 100%; height: 100%; fill: #fff; opacity: 0.75; }
+.percha { cursor: pointer; }
 .pupil { transition: transform 160ms ease-out; }
 .lid { transform: scaleY(0); animation: blink 5.2s infinite; }
-@keyframes blink { 0%, 95%, 100% { transform: scaleY(0); } 97% { transform: scaleY(2); } }
-.nap { opacity: 0; }
-.letter { opacity: 0; transition: opacity 140ms ease; }
-.lleva #ave .letter, .vuelo .lleva .letter { opacity: 1; }
+@keyframes blink { 0%, 95%, 100% { transform: scaleY(0); } 97% { transform: scaleY(1); } }
+.nap, .risa { opacity: 0; }
+[data-ojo="cerrado"] .lid, [data-ojo="feliz"] .lid { animation: none; transform: none; }
+[data-ojo="triste"] .lid { animation: none; transform: scaleY(0.42); }
+[data-ojo="cerrado"] .nap, [data-ojo="feliz"] .risa { opacity: 1; }
 
-/* Buscando a los tuyos: mira a un lado y a otro, y salen ondas de la barra. */
-.buscando-red .bird { animation: otea 1.6s var(--ease-out) infinite; }
-@keyframes otea { 0%, 100% { transform: rotate(0); } 20%, 42% { transform: rotate(-7deg); } 62%, 84% { transform: rotate(6deg); } }
-.onda { position: absolute; left: 50%; bottom: -4px; width: 60%; aspect-ratio: 3 / 1; translate: -50% 50%; border-radius: 50%; border: 3px solid var(--tinta); opacity: 0; pointer-events: none; }
-.buscando-red .onda { animation: onda 1.6s ease-out infinite; }
-.buscando-red .onda + .onda { animation-delay: 0.8s; }
-@keyframes onda { from { opacity: 0.45; scale: 0.4; } to { opacity: 0; scale: 1.6; } }
+/* Buscando a los tuyos: ondas que llenan el cielo. */
+.onda { position: absolute; left: 60%; top: 45%; width: 78%; aspect-ratio: 1; translate: -50% -50%; border-radius: 50%; border: 5px solid #fff; opacity: 0; pointer-events: none; }
+.buscando-red .onda { animation: onda 3.6s cubic-bezier(0.2, 0.6, 0.5, 1) infinite; }
+.buscando-red .onda:nth-child(2) { animation-delay: 1.2s; }
+.buscando-red .onda:nth-child(3) { animation-delay: 2.4s; }
+@keyframes onda { from { opacity: 0.85; scale: 0.5; } to { opacity: 0; scale: 3; } }
 
-/* Con algo encima, se asoma a la barra. */
-.encima .bird { transform: rotate(12deg); }
+/* Dormida: atardece, respira hondo y suelta zetas. */
+.asleep header { background: #6ea6ea; }
+.asleep .respira { transform-origin: 288px 400px; animation: respira 2.4s ease-in-out infinite alternate; }
+@keyframes respira { from { transform: scale(1); } to { transform: scale(1.035, 0.955); } }
+.asleep .nubes svg { animation-play-state: paused; }
+.zzz { position: absolute; left: 82%; top: 14%; font-weight: 800; color: var(--tinta); pointer-events: none; }
+.zzz i { position: absolute; font-style: normal; font-size: clamp(22px, 3.4vw, 40px); opacity: 0; }
+.asleep .zzz i { animation: zeta 3.6s ease-out infinite; }
+.asleep .zzz i:nth-child(2) { animation-delay: 1.2s; }
+.asleep .zzz i:nth-child(3) { animation-delay: 2.4s; }
+@keyframes zeta { 0% { opacity: 0; transform: translate(0, 0) scale(0.4); } 25% { opacity: 1; } 100% { opacity: 0; transform: translate(46px, -76px) rotate(16deg) scale(1.2); } }
 
-.happy .bird { animation: hop 460ms var(--ease-out) 2; }
-@keyframes hop { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-34px) rotate(-5deg); } }
-.nervous .bird { animation: shiver 110ms linear infinite alternate; }
-@keyframes shiver { from { transform: translateX(-5px) rotate(-2deg); } to { transform: translateX(5px) rotate(2deg); } }
-.asleep .lid { animation: none; transform: scaleY(2); }
-.asleep .nap { opacity: 1; }
-.asleep .bird { animation: breathe 2.6s ease-in-out infinite alternate; }
-@keyframes breathe { from { transform: scaleY(1); } to { transform: scaleY(0.965); } }
+.particula { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+#volador .particula svg { overflow: visible; }
+.rayo { position: absolute; width: 34px; height: 7px; margin-top: -3px; border-radius: 4px; background: var(--tinta); transform-origin: 0 50%; }
+.papel { position: absolute; width: 14px; height: 9px; border: 2px solid var(--tinta); border-radius: 2px; }
+.papel.redondo { width: 11px; height: 11px; border-radius: 50%; }
 
-/* El vuelo: una copia del pájaro cruza la ventana; el de la percha se esconde. */
-.vuelo { position: fixed; left: 0; top: 0; z-index: 10; pointer-events: none; will-change: transform; }
-.vuelo svg { position: absolute; width: 112px; left: -56px; top: -84px; overflow: visible; animation: flap 170ms ease-in-out infinite alternate; }
-.vuelo svg.left { scale: -1 1; }
-@keyframes flap { from { transform: rotate(-9deg) translateY(4px); } to { transform: rotate(7deg) translateY(-5px); } }
+/* Los diálogos en los que se posa le dejan sitio arriba. */
+dialog.con-ave { inset-block: 142px 12px; margin-block: auto; max-height: calc(100vh - 154px); overflow-y: auto; }
 
 /* Donde suelta el sobre, destella. */
 .destello { animation: destello 700ms var(--ease-out); }
@@ -355,13 +392,19 @@ body:not(.movil) .solo-movil { display: none !important; }
 /* Móvil: la barra se convierte en botones grandes y la golondrina se queda arriba. */
 @media (max-width: 560px) {
   header { padding: max(8px, env(safe-area-inset-top)) 16px 16px; }
-  .posada { padding-left: 4px; gap: 12px; }
-  #ave { width: 80px; }
-  #voz { font-size: 24px; padding-bottom: 14px; }
+  .posada { padding-left: 0; gap: 12px; }
+  .percha { width: 120px; }
+  #voz { font-size: 28px; padding-bottom: 20px; }
+  .viaje .posada { height: 210px; }
+  .viaje .percha { width: 122px; }
+  .viaje #parada { width: 72px; height: 72px; right: 4px; border-radius: 22px; }
+  #parada::after { border-radius: 22px; }
+  #parada svg { width: 40px; height: 40px; }
   .reposo header { padding-bottom: 20px; }
-  .reposo #ave { width: 150px; }
-  .reposo .posada { gap: 14px; padding-left: 4px; }
-  .reposo #voz { font-size: 34px; padding-bottom: 24px; }
+  /* La frase, encima, y ella a lo grande. */
+  .reposo .posada { flex-direction: column; align-items: flex-start; gap: 6px; padding-left: 4px; }
+  .reposo .percha { order: 1; width: min(66vw, 270px); margin-left: 8vw; }
+  .reposo #voz { font-size: 40px; padding: 8px 0 0; min-height: 2em; }
   #zona { padding: 8px; }
   #zona .botones { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
   #zona .principal { grid-column: 1 / -1; grid-row: 1; }
