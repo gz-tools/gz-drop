@@ -202,22 +202,30 @@ npm run publicar -- "Qué cambia"    # compila firmado y sube a GitHub Releases 
 
 ## La golondrina
 
-La mascota de GZ Drop es una golondrina (la de GZ Downloader es una urraca): mismo dibujo que el
-icono, mismos gestos y tiempos. Está posada en la barra de arriba y habla en primera persona.
+La mascota de GZ Drop es una golondrina (la de GZ Downloader es una urraca), con el mismo dibujo que
+el icono. Es la protagonista de la cabecera, que es su cielo, y habla en primera persona.
 
-- **Reposo:** grande, parpadea y mira hacia donde está el ratón (en Android, hacia donde tocas).
-  "¿Qué mando hoy?", o "¿A quién se lo mando?" cuando ya hay algo elegido.
-- **Buscando:** gira la cabeza y salen ondas mientras no hay nadie cerca o se busca por IP.
-- **Enviar:** lleva el sobre en el pico mientras se envía ("Llamando a…", "Esperando a que … diga
-  que sí", "Volando a…"); al acabar vuela a la tarjeta del dispositivo, la ilumina, vuelve y salta:
-  "¡Entregado!".
-- **Recibir:** vuela a recoger el sobre ("Voy a recogerlo", "Trayendo lo de…"), lo suelta en la
-  barra, que se ilumina, y salta: "¡Te han mandado algo!".
-- **Errores:** tiembla ("No encuentro el camino", "… ha dicho que no"). Cancelar: "Vale, lo dejo".
-- **Siesta:** tras un minuto sin hacer nada cierra los ojos; se despierta al mover el ratón.
-- Varias cosas a la vez: un solo pájaro, "Llevo N cosas". Con "reducir movimiento" no vuela ni salta.
+Hay un solo pájaro, en una capa sobre toda la ventana (`#volador`): nunca se copia ni se esconde. Es
+un esqueleto (cabeza, pico, alas, cola, patas, sobre) movido por muelles, así que cualquier gesto
+puede cortar al anterior. `#percha` es solo el hueco donde se posa; si cambia de sitio, vuela hasta él.
 
-El código está en `src/vuelo.ts` (vuelos y siesta) y en la sección "La golondrina" de `src/main.ts`.
+- **Reposo:** mira al ratón (en Android, a donde tocas) y cada pocos segundos hace algo: ladea la
+  cabeza, se acicala, estira las alas, sacude la cola, salta o canta. Si la tocas, también.
+- **Buscando:** otea a los dos lados y salen ondas por el cielo.
+- **Arrastrar algo encima:** echa a volar y persigue el puntero con el pico abierto; al soltarlo
+  vuelve a la barra con el sobre.
+- **Enviar:** el vuelo es la barra de progreso: cruza el cielo con el sobre hasta el otro aparato,
+  se lo deja (rayos y confeti), hace un rizo, vuelve y salta: "¡Entregado!".
+- **Recibir:** se posa sobre el aviso con el sobre; al aceptar va a por él y lo trae según llega.
+- **Diálogos suyos** (solicitud, texto, PIN, enlace): se posa encima. En el resto se queda en casa.
+- **Errores:** pierde plumas, da media vuelta y dice que no con la cabeza.
+- **Siesta:** tras un minuto atardece, agacha la cabeza y suelta zetas; se despierta al mover el ratón.
+- Varias cosas a la vez: acompaña a una y dice "Llevo N cosas". Con "reducir movimiento" no se mueve
+  de la barra, y la línea del cielo sigue contando el progreso.
+
+El código está en `src/ave.ts`; `src/main.ts` (sección "La golondrina") solo le cuenta qué pasa. El
+bucle de animación se para cuando no se mueve nada, y con la ventana escondida los vuelos se dan por
+hechos para no retrasar los avisos.
 
 ## Icono
 
