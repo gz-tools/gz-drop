@@ -1,6 +1,6 @@
 [package]
 name = "gz-drop"
-version = "0.2.2"
+version = "0.3.0"
 description = "GZ Drop: envía archivos entre tus dispositivos de la misma red"
 authors = []
 edition = "2021"
