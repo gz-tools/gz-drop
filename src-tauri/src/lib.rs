@@ -8,9 +8,10 @@ mod android;
 mod datos;
 mod enlace;
 mod localsend;
+mod salidas;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
@@ -22,12 +23,13 @@ use std::{
 use datos::{Ajustes, EntradaHistorial, Favorito, ModoRecepcion};
 use motor::{
     descubrimiento::{nombre_equipo, Anuncio, Descubrimiento, DispositivoCercano, TipoDispositivo},
-    disco,
+    disco::{self, FalloArchivo},
     emisor::{self, FaseEnvio, OpcionesEnvio},
-    protocolo::{EntradaManifiesto, Rechazado, MOTIVO_PIN, VERSION},
+    protocolo::{EntradaManifiesto, Rechazado, MOTIVO_CANCELADO, MOTIVO_PIN, VERSION},
     receptor::{EventoRecepcion, Receptor, Veredicto},
     tls::{self, Identidad},
 };
+use salidas::{EstadoSalida, Salida, SalidaUi, Salidas};
 use serde::{Deserialize, Serialize};
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -46,6 +48,9 @@ struct EnCurso {
     archivos: usize,
     bytes: u64,
     nombres: Vec<String>,
+    /// Dónde se guarda lo que se recibe (la carpeta puede cambiar después).
+    carpeta: Option<String>,
+    texto: Option<String>,
 }
 
 struct Estado {
@@ -64,6 +69,7 @@ struct Estado {
     pendientes: Mutex<HashMap<String, SolicitudUi>>,
     envios: Mutex<HashMap<u64, JoinHandle<()>>>,
     en_curso: Mutex<HashMap<String, EnCurso>>,
+    salidas: Salidas,
     siguiente: AtomicU64,
     enlace: tokio::sync::Mutex<Option<enlace::Enlace>>,
     /// Rutas con las que se abrió la app («Enviar con GZ Drop»), hasta que la interfaz las pida.
@@ -86,8 +92,9 @@ impl Estado {
         self.localsend.lock().unwrap().clone()
     }
 
-    fn apuntar(&self, clave: &str, estado: &str, carpeta: Option<String>, texto: Option<String>) {
-        let Some(c) = self.en_curso.lock().unwrap().remove(clave) else { return };
+    /// Pasa al historial algo en curso. false si ya no lo estaba.
+    fn apuntar(&self, clave: &str, estado: &str) -> bool {
+        let Some(c) = self.en_curso.lock().unwrap().remove(clave) else { return false };
         let e = EntradaHistorial {
             fecha: datos::ahora(),
             sentido: c.sentido.into(),
@@ -96,13 +103,14 @@ impl Estado {
             bytes: c.bytes,
             estado: estado.into(),
             nombres: c.nombres,
-            carpeta,
-            texto,
+            carpeta: c.carpeta.filter(|_| estado == "hecho"),
+            texto: c.texto,
         };
         let mut h = self.historial.lock().unwrap();
         h.insert(0, e);
         h.truncate(datos::MAX_HISTORIAL);
         datos::escribir(&self.ruta_historial, &*h);
+        true
     }
 
     /// Dispositivos de las dos redes (GZ Drop y LocalSend), favoritos primero.
@@ -242,7 +250,11 @@ struct EnlaceUi {
 
 fn tipo_equipo() -> TipoDispositivo {
     if cfg!(target_os = "android") {
-        TipoDispositivo::Movil
+        let tablet = std::process::Command::new("getprop")
+            .arg("ro.build.characteristics")
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("tablet"));
+        if tablet { TipoDispositivo::Tablet } else { TipoDispositivo::Movil }
     } else if tiene_bateria() {
         TipoDispositivo::Portatil
     } else {
@@ -325,6 +337,18 @@ fn mostrar_ventana(app: &AppHandle) {
     }
 }
 
+/// Tiñe la barra de título con el azul cielo de la cabecera y el texto en tinta, como GZ
+/// Downloader con su verde (Windows 11; en el 10 no hace nada).
+#[cfg(windows)]
+fn tenir_barra(app: &tauri::App) {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
+    let Some(hwnd) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()) else { return };
+    // Formato 0x00BBGGRR: #86c8ff y #13211d.
+    for (atributo, color) in [(DWMWA_CAPTION_COLOR, 0x00FF_C886_u32), (DWMWA_TEXT_COLOR, 0x001D_2113)] {
+        unsafe { DwmSetWindowAttribute(hwnd.0 as _, atributo as u32, (&raw const color).cast(), 4) };
+    }
+}
+
 fn ventana_delante(app: &AppHandle) -> bool {
     app.get_webview_window("main")
         .map(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
@@ -345,17 +369,23 @@ fn notificar(app: &AppHandle, titulo: &str, cuerpo: &str) {
     }
 }
 
-/// Android: lo que dice la notificación fija y cuánto se mantiene despierta la CPU durante una
-/// transferencia (con la pantalla apagada, sin esto se para).
+/// Android: mientras haya transferencias, un servicio con notificación fija mantiene viva la app
+/// con la pantalla apagada (esté o no activado el de recibir con la app cerrada). `clave` es la
+/// de `en_curso`.
 #[cfg(target_os = "android")]
-fn en_segundo_plano(a: &Ajustes, titulo: &str, fase: &str, bytes: u64, total: u64) {
+fn en_segundo_plano(a: &Ajustes, clave: &str, titulo: &str, fase: &str, bytes: u64, total: u64) {
     match fase {
-        "enviando" | "recibiendo" => android::progreso(titulo, bytes, total),
-        "conectando" | "esperando" | "solicitud" => android::despertar(120_000),
-        _ => {
-            android::despertar(5_000);
-            android::reposo(a.ingles(), &a.alias);
+        "conectando" => {
+            android::ocupar(clave, titulo);
+            android::despertar(120_000);
         }
+        "recibiendo" => {
+            android::ocupar(clave, titulo);
+            android::progreso(clave, titulo, bytes, total);
+        }
+        "enviando" => android::progreso(clave, titulo, bytes, total),
+        "esperando" | "solicitud" => android::despertar(120_000),
+        _ => android::soltar(clave, a.ingles(), &a.alias),
     }
 }
 
@@ -371,6 +401,33 @@ fn servicio_android(a: &Ajustes) {
 }
 
 // ---------- Órdenes ----------
+//
+// Los errores que ve la gente son códigos ("no_esta"): la interfaz los traduce con sus textos «e_…».
+
+/// Código del error de un envío, o el texto tal cual si no es de los conocidos.
+fn codigo_error(err: &anyhow::Error) -> String {
+    let s = format!("{err:#}");
+    [
+        ("ya no está en la red", "no_esta"),
+        ("no se pudo conectar", "no_conecta"),
+        ("no se pudo abrir conexión extra", "no_conecta"),
+        ("no contestó a tiempo", "no_contesta"),
+        ("está recibiendo otra cosa", "ocupado"),
+        ("cambió mientras se enviaba", "cambio"),
+        ("no se puede leer", "no_lee"),
+        ("no se puede abrir", "no_lee"),
+        ("no hay archivos que compartir", "nada"),
+        ("LocalSend no aceptó", "no_acepto"),
+        ("LocalSend contestó", "no_acepto"),
+        ("cortó la conexión", "corte"),
+        ("connection lost", "corte"),
+        ("no confirmó", "corte"),
+    ]
+    .into_iter()
+    .find(|(texto, _)| s.contains(texto))
+    .map(|(_, codigo)| codigo.to_string())
+    .unwrap_or(s)
+}
 
 #[tauri::command]
 fn inicio(app: AppHandle, st: Est) -> Inicio {
@@ -463,7 +520,7 @@ fn cambiar_ajustes(app: AppHandle, st: Est, cambio: CambioAjustes) -> Ajustes {
 
 #[tauri::command]
 fn favorito(app: AppHandle, st: Est, id: String, si: bool) -> Result<(), String> {
-    let d = st.dispositivos().into_iter().find(|d| d.id == id).ok_or("Ese dispositivo ya no está en la red")?;
+    let d = st.dispositivos().into_iter().find(|d| d.id == id).ok_or("no_esta")?;
     {
         let mut a = st.ajustes.lock().unwrap();
         a.favoritos.retain(|f| !f.huella.eq_ignore_ascii_case(&d.huella));
@@ -601,52 +658,73 @@ async fn enviar(
     rutas: Vec<String>,
     texto: Option<String>,
     pin: Option<String>,
+    // Envío cortado que se reanuda: lo que ya confirmó el receptor no se repite.
+    anterior: Option<u64>,
 ) -> Result<u64, String> {
-    let d = st.dispositivos().into_iter().find(|x| x.id == dispositivo).ok_or("Ese dispositivo ya no está en la red")?;
+    let d = st.dispositivos().into_iter().find(|x| x.id == dispositivo).ok_or("no_esta")?;
     if rutas.is_empty() && texto.is_none() {
-        return Err("No hay nada que enviar".into());
+        return Err("nada".into());
     }
     let id = st.siguiente.fetch_add(1, Ordering::Relaxed);
     let a = st.ajustes();
-    let rutas: Vec<PathBuf> = rutas.into_iter().map(PathBuf::from).collect();
+    let textos = rutas;
+    let rutas: Vec<PathBuf> = textos.iter().map(PathBuf::from).collect();
 
-    // Para el historial.
+    // Para el historial y para reanudarlo si se corta.
+    let mut omitir = HashSet::new();
     let (archivos, bytes, nombres) = if texto.is_some() {
         (0, 0, vec![])
     } else {
         let r2 = rutas.clone();
-        let lista = tauri::async_runtime::spawn_blocking(move || disco::recorrer(&r2).unwrap_or_default())
-            .await
-            .unwrap_or_default();
+        let (lista, ilegibles) = tauri::async_runtime::spawn_blocking(move || disco::recorrer_lo_legible(&r2)).await.unwrap_or_default();
+        omitir = st.salidas.empezar(
+            Salida {
+                id,
+                dispositivo: d.id.clone(),
+                alias: d.alias.clone(),
+                ip: d.ip.clone(),
+                huella: d.huella.clone(),
+                rutas: textos,
+                archivos: lista.iter().map(|x| (x.relativa.clone(), x.tamano)).chain(ilegibles.into_iter().map(|r| (r, 0))).collect(),
+                hechos: HashSet::new(),
+                confirma: false,
+                fallo: None,
+                estado: EstadoSalida::Enviando,
+            },
+            anterior,
+        );
         (lista.len(), lista.iter().map(|x| x.tamano).sum(), lista.iter().take(5).map(|x| x.relativa.clone()).collect())
+    };
+    let al_completar = {
+        let e = st.inner().clone();
+        move |v: Vec<String>| e.salidas.confirmar(id, v)
     };
     let clave = format!("s{id}");
     st.en_curso
         .lock()
         .unwrap()
-        .insert(clave.clone(), EnCurso { sentido: "sale", dispositivo: d.alias.clone(), archivos, bytes, nombres });
+        .insert(clave.clone(), EnCurso { sentido: "sale", dispositivo: d.alias.clone(), archivos, bytes, nombres, carpeta: None, texto: texto.clone() });
 
     let emitir = {
         let app = app.clone();
         #[cfg(target_os = "android")]
-        let (aj, titulo) = (a.clone(), if a.ingles() { format!("Sending to {}", d.alias) } else { format!("Enviando a {}", d.alias) });
+        let (aj, clave, titulo) = (a.clone(), clave.clone(), if a.ingles() { format!("Sending to {}", d.alias) } else { format!("Enviando a {}", d.alias) });
         move |fase: &'static str, bytes: u64, total: u64, mensaje: Option<String>| {
             #[cfg(target_os = "android")]
-            en_segundo_plano(&aj, &titulo, fase, bytes, total);
+            en_segundo_plano(&aj, &clave, &titulo, fase, bytes, total);
             let _ = app.emit("envio", EventoEnvio { id, fase, bytes, total, mensaje });
         }
     };
     emitir("conectando", 0, 0, None);
     let estado = st.inner().clone();
-    let texto_h = texto.clone();
 
     let tarea = if d.protocolo == "localsend" {
-        let ls = st.localsend().ok_or("LocalSend está desactivado")?;
+        let ls = st.localsend().ok_or("no_esta")?;
         let e = emitir.clone();
         tauri::async_runtime::spawn(async move {
             let progreso = move |b: u64, t: u64| e(if t == 0 { "esperando" } else { "enviando" }, b, t, None);
-            let r = ls.enviar(&d.id, rutas, texto, pin, &a.alias, progreso).await;
-            fin_envio(&estado, &clave, &emitir, r, texto_h);
+            let r = ls.enviar(&d.id, rutas, texto, pin, &a.alias, omitir, al_completar, progreso).await;
+            fin_envio(&app, &estado, id, &emitir, r);
             estado.envios.lock().unwrap().remove(&id);
         })
     } else {
@@ -656,6 +734,8 @@ async fn enviar(
         op.identidad = Some(st.identidad.clone());
         op.texto = texto;
         op.pin = pin;
+        op.omitir = omitir;
+        op.al_completar = Some(Arc::new(al_completar));
         let e = emitir.clone();
         op.progreso = Some(Arc::new(move |f| match f {
             FaseEnvio::Esperando => e("esperando", 0, 0, None),
@@ -663,7 +743,7 @@ async fn enviar(
         }));
         tauri::async_runtime::spawn(async move {
             let r = emisor::enviar(op).await.map(|inf| inf.bytes_enviados);
-            fin_envio(&estado, &clave, &emitir, r, texto_h);
+            fin_envio(&app, &estado, id, &emitir, r);
             estado.envios.lock().unwrap().remove(&id);
         })
     };
@@ -673,29 +753,57 @@ async fn enviar(
 
 /// Final de un envío: evento para la interfaz y entrada en el historial.
 fn fin_envio(
+    app: &AppHandle,
     estado: &Estado,
-    clave: &str,
+    id: u64,
     emitir: &impl Fn(&'static str, u64, u64, Option<String>),
     r: anyhow::Result<u64>,
-    texto: Option<String>,
 ) {
+    let clave = &format!("s{id}");
+    // Primero se guarda cómo queda: la interfaz lo pregunta al recibir el evento.
+    match &r {
+        Ok(_) => estado.salidas.quitar(id),
+        Err(e) => {
+            let descartada = matches!(e.downcast_ref::<Rechazado>(), Some(Rechazado(m)) if m != MOTIVO_PIN);
+            let fallo = e.downcast_ref::<FalloArchivo>().map(|f| f.0.clone());
+            estado.salidas.parar(id, if descartada { EstadoSalida::Descartada } else { EstadoSalida::Cortada }, fallo);
+        }
+    }
+    // Con el móvil guardado, que se sepa cómo ha acabado sin tener que mirar.
+    #[cfg(target_os = "android")]
+    {
+        let ingles = estado.ajustes().ingles();
+        let a = estado.en_curso.lock().unwrap().get(clave).map(|c| c.dispositivo.clone()).unwrap_or_default();
+        let cuerpo = match (&r, ingles) {
+            (Ok(_), false) => "Enviado",
+            (Ok(_), true) => "Sent",
+            (Err(_), false) => "El envío no ha terminado. Abre GZ Drop para continuarlo.",
+            (Err(_), true) => "The transfer didn't finish. Open GZ Drop to continue it.",
+        };
+        notificar(app, &a, cuerpo);
+    }
+    let _ = app;
     match r {
         Ok(b) => {
             emitir("hecho", b, b, None);
-            estado.apuntar(clave, "hecho", None, texto);
+            estado.apuntar(clave, "hecho");
         }
         Err(err) => match err.downcast_ref::<Rechazado>() {
             Some(Rechazado(m)) if m == MOTIVO_PIN => {
                 emitir("pin", 0, 0, None);
                 estado.en_curso.lock().unwrap().remove(clave);
             }
+            Some(Rechazado(m)) if m == MOTIVO_CANCELADO => {
+                emitir("cancelado", 0, 0, Some("receptor".into()));
+                estado.apuntar(clave, "cancelado");
+            }
             Some(_) => {
                 emitir("rechazado", 0, 0, None);
-                estado.apuntar(clave, "rechazado", None, texto);
+                estado.apuntar(clave, "rechazado");
             }
             None => {
-                emitir("error", 0, 0, Some(format!("{err:#}")));
-                estado.apuntar(clave, "error", None, texto);
+                emitir("error", 0, 0, Some(codigo_error(&err)));
+                estado.apuntar(clave, "error");
             }
         },
     }
@@ -706,28 +814,54 @@ fn cancelar(app: AppHandle, st: Est, id: u64) {
     let t = st.envios.lock().unwrap().remove(&id);
     if let Some(t) = t {
         t.abort();
-        st.apuntar(&format!("s{id}"), "cancelado", None, None);
+        st.salidas.parar(id, EstadoSalida::Descartada, None);
+        st.apuntar(&format!("s{id}"), "cancelado");
         #[cfg(target_os = "android")]
-        en_segundo_plano(&st.ajustes(), "", "cancelado", 0, 0);
+        en_segundo_plano(&st.ajustes(), &format!("s{id}"), "", "cancelado", 0, 0);
         let _ = app.emit("envio", EventoEnvio { id, fase: "cancelado", bytes: 0, total: 0, mensaje: None });
     }
+}
+
+/// Envíos de archivos en marcha o cortados, para enseñarlos al abrir la app.
+#[tauri::command]
+fn salidas(st: Est) -> Vec<SalidaUi> {
+    st.salidas.todas()
+}
+
+/// Cómo ha quedado un envío: qué archivos faltan.
+#[tauri::command]
+fn salida(st: Est, id: u64) -> Option<SalidaUi> {
+    st.salidas.una(id)
+}
+
+/// Ya no se va a reanudar.
+#[tauri::command]
+fn olvidar_salida(st: Est, id: u64) {
+    if !st.envios.lock().unwrap().contains_key(&id) {
+        st.salidas.quitar(id);
+    }
+}
+
+/// Deja de recibir algo ya aceptado, venga de GZ Drop o de LocalSend.
+#[tauri::command]
+fn cancelar_recepcion(app: AppHandle, st: Est, id: String) {
+    // Primero al historial: así el final con error que llega después ya no cuenta.
+    if !st.apuntar(&format!("r{id}"), "cancelado") {
+        return;
+    }
+    if let Ok(n) = id.parse() {
+        st.receptor.cancelar(n);
+    } else if let Some(ls) = st.localsend() {
+        ls.cancelar(&id);
+    }
+    #[cfg(target_os = "android")]
+    en_segundo_plano(&st.ajustes(), &format!("r{id}"), "", "cancelado", 0, 0);
+    let _ = app.emit("recepcion", EventoRecibo { id, fase: "cancelado", bytes: 0, total: 0, mensaje: None });
 }
 
 #[tauri::command]
 fn responder(st: Est, id: String, aceptar: bool) {
     responder_a(&st, &id, aceptar);
-}
-
-/// Tamaño para las notificaciones: «3,2 MB» (en inglés, «3.2 MB»).
-fn tamano_legible(b: u64, ingles: bool) -> String {
-    let (v, u) = match b {
-        b if b >= 1 << 30 => (b as f64 / (1u64 << 30) as f64, "GB"),
-        b if b >= 1 << 20 => (b as f64 / (1u64 << 20) as f64, "MB"),
-        b if b >= 1 << 10 => (b as f64 / 1024.0, "KB"),
-        b => return format!("{b} B"),
-    };
-    let s = format!("{v:.1} {u}");
-    if ingles { s } else { s.replace('.', ",") }
 }
 
 /// Contesta a una solicitud pendiente. false si ya no lo estaba.
@@ -738,7 +872,7 @@ fn responder_a(st: &Estado, id: &str, aceptar: bool) -> bool {
     let Some(tx) = st.solicitudes.lock().unwrap().remove(id) else { return false };
     let _ = tx.send(if aceptar { Veredicto::Aceptar } else { Veredicto::Rechazar });
     if !aceptar {
-        st.apuntar(&format!("r{id}"), "rechazado", None, None);
+        st.apuntar(&format!("r{id}"), "rechazado");
     }
     true
 }
@@ -781,7 +915,7 @@ fn pedir_sin_ahorro() {
 /// Pregunta a una IP concreta, para redes donde el descubrimiento automático no llega.
 #[tauri::command]
 async fn sondear(st: Est<'_>, ip: String) -> Result<(), String> {
-    let ip: IpAddr = ip.trim().parse().map_err(|_| "Esa IP no es válida".to_string())?;
+    let ip: IpAddr = ip.trim().parse().map_err(|_| "ip_mala".to_string())?;
     {
         let mut s = st.sondeados.lock().unwrap();
         if !s.contains(&ip) {
@@ -801,7 +935,7 @@ fn copiar(app: AppHandle, texto: String) -> Result<(), String> {
 
 #[tauri::command]
 fn portapapeles(app: AppHandle) -> Result<String, String> {
-    app.clipboard().read_text().map_err(|_| "El portapapeles no tiene texto".to_string())
+    app.clipboard().read_text().map_err(|_| "sin_texto".to_string())
 }
 
 #[tauri::command]
@@ -825,7 +959,7 @@ async fn compartir_enlace(app: AppHandle, st: Est<'_>, rutas: Vec<String>) -> Re
         let _ = h.emit("enlace", n);
     })
     .await
-    .map_err(|e| format!("{e:#}"))?;
+    .map_err(|e| codigo_error(&e))?;
     let ui = EnlaceUi { url: e.url.clone(), qr: e.qr.clone() };
     *actual = Some(e);
     Ok(ui)
@@ -937,7 +1071,7 @@ fn atender_solicitud(app: &AppHandle, estado: &Estado, id: String, s: Entrante) 
     let a = estado.ajustes();
     let ingles = a.ingles();
     #[cfg(target_os = "android")]
-    en_segundo_plano(&a, "", "solicitud", 0, 0);
+    en_segundo_plano(&a, "", "", "solicitud", 0, 0);
     if !a.pin.is_empty() && s.pin.as_deref() != Some(a.pin.as_str()) {
         let _ = s.responder.send(Veredicto::PinIncorrecto);
         return;
@@ -953,8 +1087,8 @@ fn atender_solicitud(app: &AppHandle, estado: &Estado, id: String, s: Entrante) 
             .en_curso
             .lock()
             .unwrap()
-            .insert(clave.clone(), EnCurso { sentido: "entra", dispositivo: s.de.clone(), archivos: 0, bytes: 0, nombres: vec![] });
-        estado.apuntar(&clave, "hecho", None, Some(texto.clone()));
+            .insert(clave.clone(), EnCurso { sentido: "entra", dispositivo: s.de.clone(), archivos: 0, bytes: 0, nombres: vec![], carpeta: None, texto: Some(texto.clone()) });
+        estado.apuntar(&clave, "hecho");
         let cuerpo: String = texto.chars().take(120).collect();
         notificar(app, &s.de, &cuerpo);
         let _ = app.emit("texto", TextoUi { de: s.de, texto, copiado });
@@ -984,6 +1118,8 @@ fn atender_solicitud(app: &AppHandle, estado: &Estado, id: String, s: Entrante) 
             archivos: s.archivos.len(),
             bytes: s.total,
             nombres: s.archivos.iter().take(5).map(|x| x.ruta.clone()).collect(),
+            carpeta: Some(a.carpeta.to_string_lossy().into_owned()),
+            texto: None,
         },
     );
     if aceptada {
@@ -992,10 +1128,10 @@ fn atender_solicitud(app: &AppHandle, estado: &Estado, id: String, s: Entrante) 
         estado.solicitudes.lock().unwrap().insert(id.clone(), s.responder);
         estado.pendientes.lock().unwrap().insert(id.clone(), ui.clone());
         let cuerpo = match (ingles, ui.n) {
-            (false, 1) => format!("Quiere enviarte un archivo ({})", tamano_legible(ui.total, ingles)),
-            (false, n) => format!("Quiere enviarte {n} archivos ({})", tamano_legible(ui.total, ingles)),
-            (true, 1) => format!("Wants to send you a file ({})", tamano_legible(ui.total, ingles)),
-            (true, n) => format!("Wants to send you {n} files ({})", tamano_legible(ui.total, ingles)),
+            (false, 1) => format!("Quiere enviarte un archivo ({})", datos::tamano(ui.total, ingles)),
+            (false, n) => format!("Quiere enviarte {n} archivos ({})", datos::tamano(ui.total, ingles)),
+            (true, 1) => format!("Wants to send you a file ({})", datos::tamano(ui.total, ingles)),
+            (true, n) => format!("Wants to send you {n} files ({})", datos::tamano(ui.total, ingles)),
         };
         // En Android, con botones para contestar sin abrir la app.
         #[cfg(target_os = "android")]
@@ -1012,9 +1148,11 @@ fn progreso_recepcion(app: &AppHandle, estado: &Estado, id: String, bytes: u64, 
     #[cfg(target_os = "android")]
     {
         let a = estado.ajustes();
-        let de = estado.en_curso.lock().unwrap().get(&format!("r{id}")).map(|c| c.dispositivo.clone()).unwrap_or_default();
+        let clave = format!("r{id}");
+        // Ya cancelada: que un progreso rezagado no vuelva a poner la notificación.
+        let Some(de) = estado.en_curso.lock().unwrap().get(&clave).map(|c| c.dispositivo.clone()) else { return };
         let titulo = if a.ingles() { format!("Receiving from {de}") } else { format!("Recibiendo de {de}") };
-        en_segundo_plano(&a, &titulo, "recibiendo", bytes, total);
+        en_segundo_plano(&a, &clave, &titulo, "recibiendo", bytes, total);
     }
     let _ = estado;
     let _ = app.emit("recepcion", EventoRecibo { id, fase: "recibiendo", bytes, total, mensaje: None });
@@ -1028,7 +1166,7 @@ fn fin_recepcion(app: &AppHandle, estado: &Estado, id: String, resultado: Result
         if pendiente {
             android::quitar_solicitud(&id);
         }
-        en_segundo_plano(&estado.ajustes(), "", "fin", 0, 0);
+        en_segundo_plano(&estado.ajustes(), &format!("r{id}"), "", "fin", 0, 0);
     }
     let clave = format!("r{id}");
     let Some(de) = estado.en_curso.lock().unwrap().get(&clave).map(|c| c.dispositivo.clone()) else {
@@ -1039,20 +1177,20 @@ fn fin_recepcion(app: &AppHandle, estado: &Estado, id: String, resultado: Result
     let ev = |fase, bytes, mensaje| EventoRecibo { id: id.clone(), fase, bytes, total: bytes, mensaje };
     let ev = match resultado {
         Ok(b) => {
-            estado.apuntar(&clave, "hecho", Some(a.carpeta.to_string_lossy().into_owned()), None);
+            estado.apuntar(&clave, "hecho");
             notificar(app, &de, if a.ingles() { "Received" } else { "Recibido" });
             ev("hecho", b, None)
         }
         Err(_) if pendiente => {
-            estado.apuntar(&clave, "rechazado", None, None);
+            estado.apuntar(&clave, "rechazado");
             ev("caducado", 0, None)
         }
         Err(e) if e.contains(motor::protocolo::MOTIVO_RECHAZADO) => {
-            estado.apuntar(&clave, "rechazado", None, None);
+            estado.apuntar(&clave, "rechazado");
             ev("rechazado", 0, None)
         }
         Err(e) => {
-            estado.apuntar(&clave, "error", None, None);
+            estado.apuntar(&clave, "error");
             ev("error", 0, Some(e))
         }
     };
@@ -1156,10 +1294,13 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             tls::instalar_proveedor();
+            #[cfg(windows)]
+            tenir_barra(app);
             let handle = app.handle().clone();
-            #[cfg(target_os = "android")]
-            android::limpiar_cache(&handle);
             let config = app.path().app_config_dir()?;
+            let salidas = Salidas::cargar(config.join("salidas.json"));
+            #[cfg(target_os = "android")]
+            android::limpiar_cache(&handle, &salidas.rutas());
             let ruta_ajustes = config.join("ajustes.json");
             let ruta_historial = config.join("historial.json");
             let ajustes = ajustes_iniciales(&handle, &ruta_ajustes);
@@ -1201,7 +1342,8 @@ pub fn run() {
                 pendientes: Mutex::new(HashMap::new()),
                 envios: Mutex::new(HashMap::new()),
                 en_curso: Mutex::new(HashMap::new()),
-                siguiente: AtomicU64::new(1),
+                siguiente: AtomicU64::new(salidas.siguiente_id()),
+                salidas,
                 enlace: tokio::sync::Mutex::new(None),
                 iniciales: Mutex::new(rutas_de_argumentos(&args)),
                 sondeados: Mutex::new(Vec::new()),
@@ -1295,6 +1437,10 @@ pub fn run() {
             medir,
             enviar,
             cancelar,
+            cancelar_recepcion,
+            salidas,
+            salida,
+            olvidar_salida,
             responder,
             pendientes,
             sin_ahorro,
@@ -1337,4 +1483,17 @@ pub fn run() {
             }
             let _ = (app, evento);
         });
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::codigo_error;
+    use anyhow::{anyhow, Context};
+
+    #[test]
+    fn errores_conocidos_en_codigo() {
+        let e = Err::<(), _>(anyhow!("timed out")).context("no se pudo conectar").unwrap_err();
+        assert_eq!(codigo_error(&e), "no_conecta");
+        assert_eq!(codigo_error(&anyhow!("algo raro")), "algo raro");
+    }
 }

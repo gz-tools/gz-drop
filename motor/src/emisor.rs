@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -14,7 +14,7 @@ use anyhow::{bail, Context, Result};
 use tokio::task::JoinSet;
 
 use crate::{
-    disco::{self, ArchivoLocal},
+    disco::{self, ArchivoLocal, FalloArchivo},
     protocolo::*,
     tls::{self, Identidad},
 };
@@ -38,9 +38,16 @@ pub struct OpcionesEnvio {
     pub pin: Option<String>,
     /// Enviar este texto en vez de archivos (`rutas` se ignora).
     pub texto: Option<String>,
+    /// Rutas relativas que el receptor ya confirmó en un intento anterior: no se vuelven a enviar.
+    pub omitir: HashSet<String>,
+    /// Recibe las rutas relativas según el receptor confirma que las tiene enteras. Se llama al
+    /// menos una vez (quizá con ninguna) si el receptor sabe avisar.
+    pub al_completar: Option<AlCompletar>,
     /// Agrupar archivos pequeños en paquetes (solo se desactiva para comparar).
     pub paquetes: bool,
 }
+
+pub type AlCompletar = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
 impl OpcionesEnvio {
     pub fn nuevas(
@@ -62,6 +69,8 @@ impl OpcionesEnvio {
             identidad: None,
             pin: None,
             texto: None,
+            omitir: HashSet::new(),
+            al_completar: None,
             paquetes: true,
         }
     }
@@ -106,8 +115,10 @@ fn leer_paquete(lista: &[ArchivoLocal], desde: u32, n: u32) -> Result<Bloque> {
         let antes = datos.len();
         File::open(&a.ruta)
             .and_then(|mut f| std::io::Read::read_to_end(&mut f, &mut datos))
-            .with_context(|| format!("no se puede leer {}", a.ruta.display()))?;
-        anyhow::ensure!(datos.len() - antes == a.tamano as usize, "{} cambió mientras se enviaba", a.ruta.display());
+            .with_context(|| FalloArchivo(a.relativa.clone()))?;
+        if datos.len() - antes != a.tamano as usize {
+            return Err(anyhow::anyhow!("cambió mientras se enviaba").context(FalloArchivo(a.relativa.clone())));
+        }
     }
     let hash = *blake3::hash(&datos).as_bytes();
     Ok(Bloque {
@@ -120,9 +131,9 @@ fn leer_bloque(a: &ArchivoLocal, archivo: u32, bloque: u32) -> Result<Bloque> {
     let largo = largo_bloque(a.tamano, bloque) as usize;
     let mut datos = vec![0u8; largo];
     if largo > 0 {
-        let f = File::open(&a.ruta)
-            .with_context(|| format!("no se puede abrir {}", a.ruta.display()))?;
-        disco::leer_en(&f, &mut datos, bloque as u64 * TAM_BLOQUE)?;
+        File::open(&a.ruta)
+            .and_then(|f| disco::leer_en(&f, &mut datos, bloque as u64 * TAM_BLOQUE))
+            .with_context(|| FalloArchivo(a.relativa.clone()))?;
     }
     let hash = *blake3::hash(&datos).as_bytes();
     Ok(Bloque {
@@ -137,9 +148,40 @@ fn leer_bloque(a: &ArchivoLocal, archivo: u32, bloque: u32) -> Result<Bloque> {
 }
 
 pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
+    let control = OnceLock::new();
+    enviar_por(op, &control).await.map_err(|e| match control.get().and_then(quinn::Connection::close_reason) {
+        Some(quinn::ConnectionError::ApplicationClosed(c)) if c.error_code == CODIGO_CANCELADO.into() => {
+            Rechazado(MOTIVO_CANCELADO.into()).into()
+        }
+        _ => e,
+    })
+}
+
+/// Deja en `control` la conexión principal, para saber después por qué se cerró.
+async fn enviar_por(op: OpcionesEnvio, control: &OnceLock<quinn::Connection>) -> Result<InformeEnvio> {
     let carriles = op.carriles.clamp(1, 64);
     let conexiones = op.conexiones.clamp(1, carriles);
-    let lista = Arc::new(if op.texto.is_some() { Vec::new() } else { disco::recorrer(&op.rutas)? });
+    // Lo que no se pueda leer no impide mandar lo demás: se dice al final.
+    let (mut lista, mut ilegibles) = if op.texto.is_some() { Default::default() } else { disco::recorrer_lo_legible(&op.rutas) };
+    lista.retain(|a| !op.omitir.contains(&a.relativa));
+    ilegibles.retain(|r| !op.omitir.contains(r));
+    if lista.is_empty() {
+        if let Some(f) = ilegibles.pop() {
+            return Err(FalloArchivo(f).into());
+        }
+        if !op.omitir.is_empty() && op.texto.is_none() {
+            // Se cortó justo al final: ya estaba todo entregado.
+            return Ok(InformeEnvio {
+                archivos: 0,
+                bytes_total: 0,
+                bytes_enviados: 0,
+                bloques_saltados: 0,
+                duracion: Duration::ZERO,
+                resumen: Resumen { archivos_completos: 0, bytes_recibidos: 0 },
+            });
+        }
+    }
+    let lista = Arc::new(lista);
     let bytes_total = lista.iter().map(|a| a.tamano).sum();
 
     let local: SocketAddr = if op.destino.is_ipv6() {
@@ -155,6 +197,7 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
         .connect(op.destino, "gzdrop")?
         .await
         .context("no se pudo conectar")?;
+    let _ = control.set(conn.clone());
     let (mut ctl_tx, mut ctl_rx) = conn.open_bi().await?;
 
     let sesion: u64 = rand::random();
@@ -174,6 +217,7 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
             .collect(),
         pin: op.pin.clone(),
         texto: op.texto.clone(),
+        avisos: op.al_completar.is_some(),
     };
     enviar_json(&mut ctl_tx, &Saludo::Manifiesto(manifiesto)).await?;
     let avisar = |f: FaseEnvio| {
@@ -217,7 +261,7 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
             let mut d = Vec::new();
             for (i, hash) in existentes {
                 let a = lista2.get(i as usize).context("respuesta del receptor no válida")?;
-                if disco::hash_archivo(&a.ruta)? != hash {
+                if disco::hash_archivo(&a.ruta).with_context(|| FalloArchivo(a.relativa.clone()))? != hash {
                     d.push(i);
                 }
             }
@@ -230,6 +274,19 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
     }
     enviar_json(&mut ctl_tx, &Confirmacion { distintos: distintos.clone() }).await?;
     let distintos: HashSet<u32> = distintos.into_iter().collect();
+
+    // Lo que el receptor va confirmando. Se escucha en su propia tarea hasta que cierra.
+    let mut avisos = JoinSet::new();
+    if let (Some(f), true) = (op.al_completar.clone(), resp.avisos) {
+        f(lista.iter().zip(&completos).filter(|(_, c)| **c).map(|(a, _)| a.relativa.clone()).collect());
+        let (conn, lista) = (conn.clone(), lista.clone());
+        avisos.spawn(async move {
+            let Ok(mut r) = conn.accept_uni().await else { return };
+            while let Ok(v) = recibir_json::<Vec<u32>>(&mut r).await {
+                f(v.into_iter().filter_map(|i| lista.get(i as usize)).map(|a| a.relativa.clone()).collect());
+            }
+        });
+    }
 
     // Cola de trabajo: solo los bloques que al receptor le faltan.
     let mut cola = VecDeque::new();
@@ -302,6 +359,8 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
     for _ in 0..carriles {
         let (cola, lista, tx) = (cola.clone(), lista.clone(), tx.clone());
         lectores.spawn(async move {
+            // Un archivo que falla no para a los demás.
+            let mut fallo = None;
             loop {
                 let siguiente = cola.lock().unwrap().pop_front();
                 let Some(t) = siguiente else { break };
@@ -310,12 +369,19 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
                     Trabajo::Bloque(a, b) => leer_bloque(&lista[a as usize], a, b),
                     Trabajo::Paquete(d, n) => leer_paquete(&lista, d, n),
                 })
-                .await??;
-                if tx.send(bloque).await.is_err() {
-                    break;
+                .await?;
+                match bloque {
+                    Ok(b) => {
+                        if tx.send(b).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        fallo.get_or_insert(e);
+                    }
                 }
             }
-            anyhow::Ok(())
+            fallo.map_or(anyhow::Ok(()), Err)
         });
     }
     drop(tx);
@@ -370,7 +436,9 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
     let _parar = Parar(ticker);
 
     let mut error = None;
+    let mut red_bien = true;
     while let Some(r) = tareas.join_next().await {
+        red_bien &= matches!(r, Ok(Ok(())));
         if let Err(e) = r? {
             error.get_or_insert(e);
         }
@@ -381,6 +449,15 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
         }
     }
     if let Some(e) = error {
+        // Si solo ha fallado leer algún archivo, los demás van de camino: se espera a que el
+        // receptor los confirme antes de cerrar, para que falten solo los que de verdad fallaron.
+        if red_bien {
+            let _ = tokio::time::timeout(Duration::from_secs(60), async {
+                let _ = recibir_json::<Resumen>(&mut ctl_rx).await;
+                while avisos.join_next().await.is_some() {}
+            })
+            .await;
+        }
         return Err(e);
     }
 
@@ -394,6 +471,9 @@ pub async fn enviar(op: OpcionesEnvio) -> Result<InformeEnvio> {
     });
     conns.iter().for_each(|c| c.close(0u32.into(), b"fin"));
     endpoint.wait_idle().await;
+    if let Some(f) = ilegibles.pop() {
+        return Err(FalloArchivo(f).into());
+    }
 
     Ok(InformeEnvio {
         archivos: lista.len(),

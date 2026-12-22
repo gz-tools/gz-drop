@@ -64,6 +64,7 @@
             <button type="button" class="principal" id="mas-archivos" data-t="elegir_archivos"></button>
           </div>
         </div>
+        <p id="pista" class="pista" role="status" hidden></p>
         <p id="consejo" data-t="consejo"></p>
       </div>
     </header>
@@ -94,9 +95,8 @@
         <ul id="dispositivos"></ul>
         <div id="nadie">
           <p><b data-t="nadie"></b></p>
-          <p class="flojo" data-t="nadie_detalle"></p>
+          <p id="nadie-detalle" class="flojo"></p>
         </div>
-        <p id="pista" class="pista" hidden></p>
         <details id="por-ip">
           <summary data-t="por_ip"></summary>
           <form id="ip-form">
@@ -110,7 +110,7 @@
       <section id="transferencias" hidden aria-labelledby="trans-titulo">
         <div class="cabeza">
           <h2 id="trans-titulo" data-t="envios"></h2>
-          <button type="button" class="quieto" id="limpiar" data-t="quitar_terminados"></button>
+          <button type="button" class="quieto" id="limpiar" data-t="quitar_terminados" hidden></button>
         </div>
         <ul id="filas"></ul>
       </section>
@@ -180,7 +180,7 @@
       </div>
       <p id="en-descargas" class="flojo"></p>
       <div class="acciones">
-        <button type="button" class="si" id="en-parar" data-t="dejar_compartir"></button>
+        <button type="button" id="en-parar" data-t="dejar_compartir"></button>
       </div>
     </dialog>
 
@@ -238,7 +238,7 @@
       <h3 data-t="aj_sistema"></h3>
       <label class="check solo-escritorio"><input type="checkbox" id="aj-bandeja" /> <span data-t="aj_bandeja"></span></label>
       <label class="check solo-escritorio"><input type="checkbox" id="aj-inicio" /> <span data-t="aj_inicio"></span></label>
-      <label class="check"><input type="checkbox" id="aj-localsend" /> <span data-t="aj_localsend"></span></label>
+      <label class="check" id="fila-localsend"><input type="checkbox" id="aj-localsend" /> <span data-t="aj_localsend"></span></label>
       <label class="check solo-movil"><input type="checkbox" id="aj-segundo" />
         <span><span data-t="aj_segundo"></span><small class="flojo" data-t="aj_segundo_ayuda"></small></span></label>
       <div class="ahorro solo-movil" id="aj-ahorro" hidden>
@@ -248,7 +248,7 @@
 
       <div class="version">
         <span id="aj-version" class="flojo"></span>
-        <button type="button" class="quieto solo-escritorio" id="aj-act" data-t="aj_buscar_act"></button>
+        <button type="button" class="quieto" id="aj-act" data-t="aj_buscar_act"></button>
         <span id="aj-act-estado" class="flojo" aria-live="polite"></span>
         <button type="button" class="quieto peligro solo-escritorio" id="aj-salir" data-t="aj_salir"></button>
       </div>

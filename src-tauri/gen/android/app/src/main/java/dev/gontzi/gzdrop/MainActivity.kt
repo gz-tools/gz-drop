@@ -10,6 +10,8 @@ import android.net.wifi.WifiManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.graphics.Color
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
@@ -21,7 +23,12 @@ class MainActivity : TauriActivity() {
   private val compartidos = mutableListOf<String>()
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    // La cabecera es siempre azul cielo y el pie siempre azul noche, también con el tema oscuro:
+    // iconos oscuros arriba y claros abajo.
+    enableEdgeToEdge(
+      SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+      SystemBarStyle.dark(Color.TRANSPARENT),
+    )
     super.onCreate(savedInstanceState)
     val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
     multicast = wifi.createMulticastLock("gzdrop").apply {

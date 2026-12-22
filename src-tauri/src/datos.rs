@@ -147,13 +147,34 @@ pub fn escribir<T: Serialize>(ruta: &Path, v: &T) {
     }
 }
 
+/// «3,2 MB» (en inglés, «3.2 MB»): igual que `tamano` en src/dom.ts.
+pub fn tamano(b: u64, ingles: bool) -> String {
+    let (v, u) = match b {
+        b if b >= 1_000_000_000 => (b as f64 / 1e9, "GB"),
+        b if b >= 1_000_000 => (b as f64 / 1e6, "MB"),
+        b if b >= 1_000 => (b as f64 / 1e3, "kB"),
+        b => return format!("{b} B"),
+    };
+    let n = format!("{v:.1}");
+    let n = n.strip_suffix(".0").unwrap_or(&n);
+    format!("{} {u}", if ingles { n.to_string() } else { n.replace('.', ",") })
+}
+
 pub fn ahora() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 #[cfg(test)]
 mod pruebas {
-    use super::Ajustes;
+    use super::{tamano, Ajustes};
+
+    #[test]
+    fn tamanos_como_en_la_interfaz() {
+        assert_eq!(tamano(900, false), "900 B");
+        assert_eq!(tamano(3_240_000, false), "3,2 MB");
+        assert_eq!(tamano(3_240_000, true), "3.2 MB");
+        assert_eq!(tamano(30_000_000, false), "30 MB");
+    }
 
     #[test]
     fn segundo_plano_desactivado_por_defecto() {

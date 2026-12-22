@@ -18,7 +18,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import java.util.Locale
 
-// Recibir en segundo plano. Rust llama a estas funciones por JNI desde cualquier hilo (con el
+// Enviar y recibir en segundo plano. Rust llama a estas funciones por JNI desde cualquier hilo (con el
 // contexto de la aplicación, que sigue vivo aunque se cierre la actividad) y las respuestas a las
 // solicitudes vuelven a Rust con responderSolicitud().
 
@@ -34,13 +34,18 @@ object Avisos {
 
   /** La actividad está delante: entonces avisa la propia app y no hacen falta notificaciones. */
   @Volatile @JvmStatic var delante = false
-  /** Rust quiere el servicio activo; se arranca en cuanto Android lo permite (con la app delante). */
-  @Volatile private var quiere = false
+  /** Recibir con la app cerrada: el servicio, siempre. */
+  @Volatile private var fijo = false
+  /** Hay transferencias en marcha: el servicio, mientras duren. */
+  @Volatile private var transfiriendo = false
+  /** Se arranca en cuanto Android lo permite (con la app delante). */
+  val quiere get() = fijo || transfiriendo
   @Volatile var corriendo = false
   @Volatile var titulo = "GZ Drop"
   @Volatile var texto = ""
   private var siguiente = 100
   private var despierto: PowerManager.WakeLock? = null
+  private var wifi: WifiManager.WifiLock? = null
 
   private fun ingles() = Locale.getDefault().language != "es"
 
@@ -49,7 +54,7 @@ object Avisos {
     val nm = ctx.getSystemService(NotificationManager::class.java)
     val en = ingles()
     nm.createNotificationChannel(
-      NotificationChannel(CANAL_SERVICIO, if (en) "Receiving in the background" else "Recibir en segundo plano", NotificationManager.IMPORTANCE_LOW)
+      NotificationChannel(CANAL_SERVICIO, if (en) "Background transfers" else "Transferencias en segundo plano", NotificationManager.IMPORTANCE_LOW)
         .apply { setShowBadge(false) },
     )
     nm.createNotificationChannel(
@@ -90,10 +95,41 @@ object Avisos {
   /** Activa o para el servicio. Con [activo] también cambia el texto de la notificación fija. */
   @JvmStatic
   fun servicio(ctx: Context, activo: Boolean, titulo: String, texto: String) {
+    fijo = activo
+    // Con algo en marcha, la notificación sigue contando eso.
+    if (!transfiriendo) {
+      this.titulo = titulo
+      this.texto = texto
+    }
+    aplicar(ctx)
+  }
+
+  /** Empieza o termina el rato con transferencias. Al terminar, [titulo] y [texto] son los de reposo. */
+  @JvmStatic
+  fun transferir(ctx: Context, activo: Boolean, titulo: String, texto: String) {
     this.titulo = titulo
     this.texto = texto
-    quiere = activo
-    if (activo) arrancar(ctx) else ctx.stopService(Intent(ctx, ServicioRecepcion::class.java))
+    transfiriendo = activo
+    wifiDespierta(ctx, activo)
+    aplicar(ctx)
+  }
+
+  private fun aplicar(ctx: Context) {
+    if (quiere) arrancar(ctx)
+    // Si aún está arrancando no se puede parar (Android cerraría la app): se para él solo.
+    else if (corriendo) ctx.stopService(Intent(ctx, ServicioRecepcion::class.java))
+  }
+
+  /** Que la wifi no baje el ritmo con la pantalla apagada. */
+  @Suppress("DEPRECATION")
+  private fun wifiDespierta(ctx: Context, si: Boolean) {
+    synchronized(this) {
+      val w = wifi ?: (ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+        .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "gzdrop:transferencia")
+        .apply { setReferenceCounted(false) }
+        .also { wifi = it }
+      if (si) w.acquire() else if (w.isHeld) w.release()
+    }
   }
 
   /** Android solo deja arrancar el servicio con la app delante: se reintenta al volver a ella. */
@@ -200,7 +236,7 @@ object Avisos {
   }
 }
 
-/** Mantiene vivo el proceso (y con él el receptor de Rust) aunque la app no esté delante. */
+/** Mantiene vivo el proceso (y con él los envíos y el receptor de Rust) aunque la app no esté delante. */
 class ServicioRecepcion : Service() {
   // Sin este cerrojo Android descarta la multidifusión con la pantalla apagada: nadie te vería.
   private var multicast: WifiManager.MulticastLock? = null
@@ -215,6 +251,11 @@ class ServicioRecepcion : Service() {
       startForeground(Avisos.ID_SERVICIO, n)
     }
     Avisos.corriendo = true
+    // Lo que lo pidió terminó mientras arrancaba.
+    if (!Avisos.quiere) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
     if (multicast == null) {
       val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
       multicast = wifi.createMulticastLock("gzdrop-servicio").apply {

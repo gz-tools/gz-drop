@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { $, archivos, el, fecha, iconos, numero, tamano, tiempo } from "./dom";
-import { elegirIdioma, t } from "./i18n";
+import { elegirIdioma, t, textoError } from "./i18n";
 import { destellar, enVuelo, siestas, volar } from "./vuelo";
 
 type Tipo = "escritorio" | "portatil" | "movil" | "tablet";
@@ -20,6 +20,13 @@ interface Solicitud { id: string; de: string; ip: string; n: number; total: numb
 interface TextoRecibido { de: string; texto: string; copiado: boolean }
 interface Historial { fecha: number; sentido: "sale" | "entra"; dispositivo: string; archivos: number; bytes: number; estado: string; nombres: string[]; carpeta: string | null; texto: string | null }
 
+/** Un envío de archivos en marcha o cortado, como lo guarda la app para poder reanudarlo. */
+interface Salida {
+  id: number; dispositivo: Destino; rutas: string[]; n: number; bytes: number; activa: boolean;
+  confirma: boolean; faltan: number; nombres: string[]; fallo: string | null;
+}
+type Destino = Pick<Dispositivo, "id" | "alias" | "ip">;
+
 interface Fila {
   li: HTMLLIElement; estado: HTMLElement; barra: HTMLElement; pct: HTMLElement; acciones: HTMLElement;
   terminada: boolean; muestras: { t: number; b: number }[];
@@ -27,8 +34,12 @@ interface Fila {
   sentido: "sale" | "entra"; quien: string; ip: string; fase: string; recogido?: boolean;
   /** El vuelo de recogida en curso: el sobre se suelta cuando ha vuelto. */
   vuelo?: Promise<void>;
-  /** Para reintentar con PIN. */
-  reintento?: { dispositivo: Dispositivo; rutas: string[]; texto: string | null };
+  /** Para reintentar, con PIN o sin él. */
+  reintento?: { dispositivo: Destino; rutas: string[]; texto: string | null };
+  /** El último envío de esta fila: el reintento sigue donde se quedó. */
+  envio?: number;
+  /** Dónde se guarda lo que llega (la carpeta puede cambiar después). */
+  carpeta?: string;
 }
 
 let ajustes: Ajustes;
@@ -54,7 +65,19 @@ async function cambiar(cambio: Partial<Ajustes>) {
   repintarTodo();
 }
 
+const esMovil = () => document.body.classList.contains("movil");
+/** Las apps con las que se entiende, según los ajustes. */
+const apps = () => (ajustes.localsend ? t("apps_ls") : "GZ Drop");
+
+function pintarAlias() {
+  $("alias").textContent = ajustes.alias;
+  $("alias").setAttribute("aria-label", `${t("te_ven")} ${ajustes.alias}. ${t("cambiar_alias")}`);
+}
+
 function repintarTodo() {
+  pintarAlias();
+  $("nadie-detalle").textContent = t("nadie_detalle", { apps: apps() });
+  if (versionNueva && !$<HTMLButtonElement>("act-si").disabled) mostrarActualizacion(versionNueva);
   pintarSalida();
   pintarDispositivos();
   pintarDestino();
@@ -81,7 +104,7 @@ const cerrarAlias = () => {
 $<HTMLFormElement>("alias-form").onsubmit = async (e) => {
   e.preventDefault();
   ajustes.alias = await invoke<string>("cambiar_alias", { alias: $<HTMLInputElement>("alias-input").value });
-  $("alias").textContent = ajustes.alias;
+  pintarAlias();
   cerrarAlias();
 };
 $("alias-input").onkeydown = (e) => {
@@ -96,9 +119,12 @@ $("alias-input").onblur = () => setTimeout(() => {
 async function anadir(rutas: string[]) {
   const nuevas = rutas.filter((r) => !salida.some((m) => m.ruta === r));
   if (!nuevas.length) return;
+  const medidas = await invoke<Medida[]>("medir", { rutas: nuevas });
+  // Mientras se medían pueden haber llegado otras: se suman a lo que haya ahora.
   textoSalida = null;
-  salida = salida.concat(await invoke<Medida[]>("medir", { rutas: nuevas }));
+  salida = salida.concat(medidas.filter((m) => !salida.some((x) => x.ruta === m.ruta)));
   pintarSalida();
+  if (medidas.length < nuevas.length) aviso(t("no_leido"));
 }
 
 function ponerTexto(texto: string) {
@@ -195,6 +221,7 @@ function humor() {
   b.toggle("reposo", !hayAlgo() && filas.size === 0 && !encima);
   b.toggle("encima", encima);
   b.toggle("buscando-red", (buscandoIp || dispositivos.length === 0) && a.length === 0 && !frase && !encima);
+  $("limpiar").hidden = a.length === filas.size;
   b.toggle("lleva", a.some((f) => f.sentido === "sale" || f.recogido) || abierto("enlace") || trayendo !== null);
   const texto = voz();
   if ($("voz").textContent !== texto) $("voz").textContent = texto;
@@ -301,7 +328,7 @@ $("mas-portapapeles").onclick = async () => {
   try {
     ponerTexto(await invoke<string>("portapapeles"));
   } catch (err) {
-    aviso(String(err));
+    aviso(textoError(err));
   }
 };
 
@@ -325,6 +352,13 @@ document.addEventListener("keydown", (e) => {
 
 // ---------- Compartir por enlace ----------
 
+/** Copia y lo confirma en el propio botón. */
+async function copiarCon(b: HTMLElement, texto: string) {
+  await invoke("copiar", { texto });
+  b.textContent = t("copiado");
+  setTimeout(() => (b.textContent = t("copiar")), 1500);
+}
+
 const dEnlace = $<HTMLDialogElement>("enlace");
 $("por-enlace").onclick = async () => {
   try {
@@ -335,14 +369,10 @@ $("por-enlace").onclick = async () => {
     dEnlace.showModal();
     humor();
   } catch (err) {
-    aviso(String(err));
+    aviso(textoError(err));
   }
 };
-$("en-copiar").onclick = async () => {
-  await invoke("copiar", { texto: $("en-url").textContent });
-  $("en-copiar").textContent = t("copiado");
-  setTimeout(() => ($("en-copiar").textContent = t("copiar")), 1500);
-};
+$("en-copiar").onclick = () => copiarCon($("en-copiar"), $("en-url").textContent ?? "");
 $("en-parar").onclick = () => dEnlace.close();
 dEnlace.onclose = () => invoke("parar_enlace");
 listen<number>("enlace", ({ payload }) => {
@@ -379,9 +409,12 @@ function pintarDispositivos() {
       estrella.setAttribute("aria-label", estrella.title);
       estrella.setAttribute("aria-pressed", String(d.favorito));
       estrella.onclick = async () => {
-        await invoke("favorito", { id: d.id, si: !d.favorito });
-        const a = await invoke<Inicio>("inicio");
-        ajustes = a.ajustes;
+        try {
+          await invoke("favorito", { id: d.id, si: !d.favorito });
+          ajustes = (await invoke<Inicio>("inicio")).ajustes;
+        } catch (err) {
+          aviso(textoError(err));
+        }
       };
       card.append(principal, ico, textos, el("span", "enviar", t("enviar")), estrella);
       li.append(card);
@@ -395,32 +428,28 @@ function pintarDispositivos() {
 
 function enviarA(d: Dispositivo) {
   if (!hayAlgo()) {
-    const pista = $("pista");
-    pista.textContent = t("primero");
-    pista.hidden = false;
-    pista.classList.remove("sacude");
-    void pista.offsetWidth;
-    pista.classList.add("sacude");
+    aviso(t("primero"));
     return;
   }
   lanzar(d, salida.map((m) => m.ruta), textoSalida, null);
 }
 
-async function lanzar(d: Dispositivo, rutas: string[], texto: string | null, pin: string | null, fila_?: Fila) {
+async function lanzar(d: Destino, rutas: string[], texto: string | null, pin: string | null, fila_?: Fila) {
   const n = salida.reduce((a, m) => a + m.archivos, 0);
   const b = salida.reduce((a, m) => a + m.tamano, 0);
   try {
-    const id = await invoke<number>("enviar", { dispositivo: d.id, rutas, texto, pin });
+    const id = await invoke<number>("enviar", { dispositivo: d.id, rutas, texto, pin, anterior: fila_?.envio ?? null });
     const sub = texto !== null ? t("texto_item") : `${archivos(n)} · ${tamano(b)}`;
     const f = fila_ ? recolocar(fila_, `s${id}`) : fila(`s${id}`, "sale", `${t("h_sale", { d: d.alias })}`, sub, d.alias, d.ip, Number(id));
     f.reintento = { dispositivo: d, rutas, texto };
+    f.envio = id;
     f.estado.textContent = t("conectando");
   } catch (err) {
-    aviso(String(err));
+    aviso(textoError(err));
   }
 }
 
-/** Reutiliza la fila de un envío que pidió PIN para el reintento. */
+/** Reutiliza la fila de un envío para el reintento. */
 function recolocar(f: Fila, clave: string): Fila {
   for (const [k, v] of filas) if (v === f) filas.delete(k);
   filas.set(clave, f);
@@ -428,6 +457,9 @@ function recolocar(f: Fila, clave: string): Fila {
   f.fase = "conectando";
   humor();
   f.li.classList.remove("mal", "hecha");
+  f.muestras = [];
+  f.barra.style.width = "0";
+  f.li.querySelector(".faltan")?.remove();
   const id = Number(clave.slice(1));
   f.acciones.replaceChildren(botonCancelar(id));
   return f;
@@ -446,25 +478,26 @@ $<HTMLFormElement>("ip-form").onsubmit = async (e) => {
     setTimeout(() => {
       buscandoIp = false;
       const hay = dispositivos.some((d) => d.ip === ip);
-      avisoIp.textContent = hay ? t("ip_encontrado") : t("ip_no");
+      avisoIp.textContent = hay ? t("ip_encontrado") : t("ip_no", { apps: apps() });
       if (hay) salta();
       humor();
     }, 2500);
   } catch (err) {
     buscandoIp = false;
-    avisoIp.textContent = String(err);
+    avisoIp.textContent = textoError(err);
     fallo(t("voz_camino"));
   }
 };
 
 // ---------- Envíos y recepciones ----------
 
-function botonCancelar(id: number) {
-  const cancelar = el("button", "quieto", t("cancelar"));
-  cancelar.type = "button";
-  cancelar.onclick = () => invoke("cancelar", { id });
-  return cancelar;
+function boton(texto: string, alPulsar: (b: HTMLButtonElement) => void) {
+  const b = el("button", "quieto", texto);
+  b.type = "button";
+  b.onclick = () => alPulsar(b);
+  return b;
 }
+const botonCancelar = (id: number) => boton(t("cancelar"), () => invoke("cancelar", { id }));
 
 function fila(clave: string, sentido: "sale" | "entra", titulo: string, sub: string, quien: string, ip: string, idEnvio?: number): Fila {
   const li = el("li", `fila ${sentido}`);
@@ -503,7 +536,7 @@ function progreso(f: Fila, bytes: number, total: number) {
   f.estado.textContent = partes.join(" · ");
 }
 
-function terminar(f: Fila, texto: string, bien: boolean, abrir = false) {
+function terminar(f: Fila, texto: string, bien: boolean) {
   f.terminada = true;
   f.estado.textContent = texto;
   f.li.classList.toggle("hecha", bien);
@@ -512,19 +545,61 @@ function terminar(f: Fila, texto: string, bien: boolean, abrir = false) {
   f.pct.textContent = "";
   humor();
   f.acciones.replaceChildren();
-  if (abrir) {
-    const b = el("button", "quieto", t("abrir_carpeta"));
-    b.type = "button";
-    b.onclick = () => invoke("abrir");
+  // En Android no se puede abrir una carpeta desde aquí.
+  if (bien && f.carpeta && !esMovil()) f.acciones.append(boton(t("abrir_carpeta"), () => invoke("abrir", { ruta: f.carpeta })));
+  if (!bien && f.reintento) {
+    const b = boton(t("reintentar"), () => reintentar(f));
     f.acciones.append(b);
+    if (f.reintento.texto === null) pintarFaltan(f, b);
   }
+}
+
+/** Qué archivos no llegaron: el que falló, delante. */
+async function pintarFaltan(f: Fila, reanudar: HTMLElement) {
+  const s = await invoke<Salida | null>("salida", { id: f.envio });
+  // Mientras tanto puede haberse reintentado.
+  if (!s || !f.terminada || s.id !== f.envio) return;
+  if (s.confirma && s.faltan < s.n) reanudar.textContent = t("reanudar");
+  // Quien recibe tiene una versión que no lo dice: solo se sabe si hubo uno que no se pudo leer.
+  const nombres = s.confirma ? s.nombres : s.fallo ? [s.fallo] : [];
+  if (!nombres.length) return;
+  const d = el("details", "faltan");
+  const items = nombres.map((n) => {
+    const li = el("li", n === s.fallo ? "roto" : "", n);
+    if (n === s.fallo) li.append(el("small", "", t("ilegible")));
+    return li;
+  });
+  if (s.confirma && s.faltan > nombres.length) items.push(el("li", "flojo", t("y_mas", { n: numero(s.faltan - nombres.length) })));
+  const ul = el("ul");
+  ul.append(...items);
+  d.append(el("summary", "", s.confirma ? t("faltan", { n: numero(s.faltan), de: numero(s.n) }) : t("no_leido_uno")), ul);
+  f.li.querySelector(".faltan")?.remove();
+  f.estado.after(d);
+}
+
+/** Al abrir la app: lo que se quedó a medias, y lo que siga en marcha si Android rehízo la ventana. */
+async function recuperarSalidas() {
+  for (const s of await invoke<Salida[]>("salidas")) {
+    if (filas.has(`s${s.id}`)) continue;
+    const f = fila(`s${s.id}`, "sale", t("h_sale", { d: s.dispositivo.alias }), `${archivos(s.n)} · ${tamano(s.bytes)}`, s.dispositivo.alias, s.dispositivo.ip, s.id);
+    f.reintento = { dispositivo: s.dispositivo, rutas: s.rutas, texto: null };
+    f.envio = s.id;
+    if (s.activa) f.estado.textContent = t("conectando");
+    else terminar(f, t("a_medias"), false);
+  }
+}
+
+function reintentar(f: Fila) {
+  if (f.fase === "pin") pedirPin(f);
+  else if (f.reintento) lanzar(f.reintento.dispositivo, f.reintento.rutas, f.reintento.texto, null, f);
 }
 
 // PIN: se pregunta y se reintenta con la misma fila.
 const dPin = $<HTMLDialogElement>("pedir-pin");
 let filaPin: Fila | null = null;
 function pedirPin(f: Fila) {
-  if (!f.reintento) return;
+  // Con otro PIN a medias, este espera en su fila, con «Reintentar».
+  if (!f.reintento || dPin.open) return;
   filaPin = f;
   $("pin-detalle").textContent = t("pin_detalle", { de: f.reintento.dispositivo.alias });
   $<HTMLInputElement>("pin-input").value = "";
@@ -532,6 +607,7 @@ function pedirPin(f: Fila) {
   humor();
 }
 $("pin-cancelar").onclick = () => { dPin.close(); decir(t("voz_cancelado")); };
+dPin.oncancel = () => decir(t("voz_cancelado"));
 $<HTMLFormElement>("pin-form").onsubmit = (e) => {
   e.preventDefault();
   const pin = $<HTMLInputElement>("pin-input").value.trim();
@@ -551,11 +627,14 @@ listen<EventoEnvio>("envio", ({ payload: e }) => {
     case "conectando": f.estado.textContent = t("conectando"); break;
     case "esperando": f.estado.textContent = t("esperando"); break;
     case "enviando": progreso(f, e.bytes, e.total); if (cambia) mirar(tarjeta(f)); break;
-    case "hecho": terminar(f, `${t("enviado")} · ${tamano(e.total)}`, true); entregar(f); break;
+    case "hecho": terminar(f, t("enviado"), true); entregar(f); break;
     case "rechazado": terminar(f, t("dijo_no"), false); fallo(t("voz_rechazado", { d: f.quien })); break;
-    case "cancelado": terminar(f, t("cancelado"), false); decir(t("voz_cancelado")); break;
+    case "cancelado":
+      if (e.mensaje === "receptor") { terminar(f, t("cancelo_otro"), false); fallo(t("voz_rechazado", { d: f.quien })); }
+      else { terminar(f, t("cancelado"), false); decir(t("voz_cancelado")); }
+      break;
     case "pin": terminar(f, t("pin_titulo"), false); pedirPin(f); break;
-    default: terminar(f, `${t("no_se_pudo")}: ${e.mensaje ?? ""}`, false); fallo(t("voz_camino"));
+    default: terminar(f, `${t("no_se_pudo")} ${textoError(e.mensaje ?? "")}`, false); fallo(t("voz_camino"));
   }
   if (cambia) humor();
 });
@@ -567,14 +646,17 @@ listen<EventoRecibo>("recepcion", ({ payload: e }) => {
   f.fase = e.fase;
   switch (e.fase) {
     case "recibiendo": progreso(f, e.bytes, e.total); f.vuelo ??= recoger(f); break;
-    case "hecho": terminar(f, `${t("recibido")} · ${tamano(e.total)}`, true, true); trayendo = f; humor(); (f.vuelo ?? recoger(f)).then(() => traido(f)); break;
-    case "error": terminar(f, t("se_corto"), false); fallo(t("voz_camino")); break;
+    case "hecho": terminar(f, t("recibido"), true); trayendo = f; humor(); (f.vuelo ?? recoger(f)).then(() => traido(f)); break;
+    case "cancelado": terminar(f, t("cancelado"), false); decir(t("voz_cancelado")); break;
+    // Lo de LocalSend no se puede retomar: llega entero o nada.
+    case "error": terminar(f, t(e.id.startsWith("ls") ? "se_corto_ls" : "se_corto"), false); fallo(t("voz_camino")); break;
   }
 });
 
 $("limpiar").onclick = () => {
   for (const [k, f] of filas) {
     if (f.terminada) {
+      if (f.envio !== undefined) invoke("olvidar_salida", { id: f.envio });
       f.li.remove();
       filas.delete(k);
     }
@@ -619,6 +701,8 @@ function filaEntrante(s: Solicitud) {
   const titulo = t("h_entra", { d: s.de });
   const f = fila(`r${s.id}`, "entra", titulo, `${archivos(s.n)} · ${tamano(s.total)}`, s.de, s.ip);
   f.estado.textContent = t("empezando");
+  f.carpeta = ajustes.carpeta;
+  f.acciones.append(boton(t("cancelar"), () => invoke("cancelar_recepcion", { id: s.id })));
 }
 
 function responder(aceptar: boolean) {
@@ -697,23 +781,20 @@ listen<TextoRecibido>("texto", ({ payload }) => {
 const dHist = $<HTMLDialogElement>("historial");
 $("ver-historial").onclick = async () => {
   const h = await invoke<Historial[]>("historial");
-  const estados: Record<string, string> = { hecho: t("h_hecho"), rechazado: t("h_rechazado"), error: t("h_error"), cancelado: t("h_cancelado") };
+  const estados: Record<string, string> = { rechazado: t("h_rechazado"), error: t("h_error"), cancelado: t("h_cancelado") };
   $("hi-lista").replaceChildren(
     ...h.map((x) => {
       const li = el("li", `hi ${x.sentido}${x.estado === "hecho" ? "" : " mal"}`);
       const cuerpo = el("div");
       const titulo = x.sentido === "sale" ? t("h_sale", { d: x.dispositivo }) : t("h_entra", { d: x.dispositivo });
       const que = x.texto !== null ? `«${x.texto.slice(0, 80)}»` : `${archivos(x.archivos)} · ${tamano(x.bytes)}${x.nombres.length ? ` · ${x.nombres.join(", ")}` : ""}`;
-      cuerpo.append(el("div", "titulo", titulo), el("div", "sub", que), el("div", "sub estado-h", `${fecha(x.fecha)} · ${estados[x.estado] ?? x.estado}`));
+      cuerpo.append(el("div", "titulo", titulo), el("div", "sub", que), el("div", "sub estado-h", `${fecha(x.fecha)} · ${x.estado === "hecho" ? t(x.sentido === "sale" ? "enviado" : "recibido") : (estados[x.estado] ?? x.estado)}`));
       const acc = el("div");
       if (x.texto !== null) {
-        const b = el("button", "quieto", t("copiar"));
-        b.onclick = () => invoke("copiar", { texto: x.texto });
-        acc.append(b);
-      } else if (x.carpeta && x.estado === "hecho") {
-        const b = el("button", "quieto", t("abrir_carpeta"));
-        b.onclick = () => invoke("abrir", { ruta: x.carpeta });
-        acc.append(b);
+        const texto = x.texto;
+        acc.append(boton(t("copiar"), (b) => copiarCon(b, texto)));
+      } else if (x.carpeta && x.estado === "hecho" && !esMovil()) {
+        acc.append(boton(t("abrir_carpeta"), () => invoke("abrir", { ruta: x.carpeta })));
       }
       li.append(el("span", "sentido", x.sentido === "sale" ? "↑" : "↓"), cuerpo, acc);
       return li;
@@ -721,10 +802,24 @@ $("ver-historial").onclick = async () => {
   );
   $("hi-vacio").hidden = h.length > 0;
   $("hi-borrar").hidden = h.length === 0;
+  sinConfirmar();
   dHist.showModal();
 };
 $("hi-cerrar").onclick = () => dHist.close();
+// No se puede deshacer: el primer clic avisa y el segundo borra.
+let confirmarReloj = 0;
+function sinConfirmar() {
+  clearTimeout(confirmarReloj);
+  confirmarReloj = 0;
+  $("hi-borrar").textContent = t("borrar_historial");
+}
 $("hi-borrar").onclick = async () => {
+  if (!confirmarReloj) {
+    $("hi-borrar").textContent = t("borrar_seguro");
+    confirmarReloj = window.setTimeout(sinConfirmar, 4000);
+    return;
+  }
+  sinConfirmar();
   await invoke("borrar_historial");
   $("hi-lista").replaceChildren();
   $("hi-vacio").hidden = false;
@@ -765,7 +860,7 @@ $("ver-ajustes").onclick = async () => {
   $("aj-act-estado").textContent = "";
   pintarFavoritos();
   dAj.showModal();
-  if (!document.body.classList.contains("movil")) {
+  if (!esMovil()) {
     $<HTMLInputElement>("aj-inicio").checked = await invoke<boolean>("iniciar_con_sistema", { si: null }).catch(() => false);
   }
 };
@@ -797,9 +892,11 @@ $("aj-act").onclick = async () => {
   $("aj-act-estado").textContent = "…";
   try {
     const v = await buscarActualizacion(false);
-    $("aj-act-estado").textContent = v ? t("act_hay", { v }) : t("aj_al_dia");
-  } catch (err) {
-    $("aj-act-estado").textContent = String(err);
+    // Si la hay, se cierran los ajustes: el botón de actualizar está en la franja de la ventana.
+    if (v) dAj.close();
+    else $("aj-act-estado").textContent = t("aj_al_dia");
+  } catch {
+    $("aj-act-estado").textContent = t("act_sin_red");
   }
 };
 $("aj-salir").onclick = () => invoke("salir");
@@ -867,9 +964,12 @@ $("act-si").onclick = async () => {
 // ---------- Destino y avisos ----------
 
 function pintarDestino() {
-  const b = $("destino");
-  b.textContent = ajustes.carpeta;
-  b.title = `${ajustes.carpeta}\n${t("cambiar_carpeta")}`;
+  const b = $<HTMLButtonElement>("destino");
+  // En Android no se elige: siempre Descargas, y se dice con su nombre en vez de con la ruta.
+  b.disabled = esMovil();
+  b.textContent = ajustes.carpeta.replace(/^\/storage\/emulated\/0\/Download/, t("descargas"));
+  b.title = b.disabled ? ajustes.carpeta : `${ajustes.carpeta}\n${t("cambiar_carpeta")}`;
+  b.setAttribute("aria-label", `${t("se_guarda")} ${b.textContent}${b.disabled ? "" : `. ${t("cambiar_destino")}`}`);
 }
 
 $("destino").onclick = async () => {
@@ -886,6 +986,9 @@ function aviso(texto: string) {
   const p = $("pista");
   p.textContent = texto;
   p.hidden = false;
+  p.classList.remove("sacude");
+  void p.offsetWidth;
+  p.classList.add("sacude");
   clearTimeout(avisoTimer);
   avisoTimer = window.setTimeout(() => (p.hidden = true), 5000);
 }
@@ -910,9 +1013,9 @@ if (!ini.escritorio) {
 }
 aplicarTema();
 elegirIdioma(ajustes.idioma);
-$("alias").textContent = ajustes.alias;
 version = ini.version;
 repintarTodo();
+recuperarSalidas();
 anadir(await invoke<string[]>("rutas_iniciales"));
 
 // Android: lo compartido con GZ Drop desde otras apps, al abrirla y cada vez que vuelve delante.

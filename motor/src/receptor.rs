@@ -103,12 +103,22 @@ pub struct Solicitud {
 
 const ESPERA_RESPUESTA: Duration = Duration::from_secs(120);
 
+/// Un envío en marcha.
+struct Activa {
+    conns: Vec<quinn::Connection>,
+    /// Quién lo envía y qué rutas, desde que se acepta.
+    de: String,
+    rutas: HashSet<String>,
+}
+
 pub struct Receptor {
     endpoint: quinn::Endpoint,
     carpeta: RwLock<PathBuf>,
     pub huella: String,
     eventos: mpsc::UnboundedSender<EventoRecepcion>,
     uniones: Mutex<HashMap<u64, mpsc::UnboundedSender<quinn::Connection>>>,
+    /// Conexiones de cada envío en marcha, para poder cancelarlo desde este lado.
+    activas: Mutex<HashMap<u64, Activa>>,
     siguiente: AtomicU64,
 }
 
@@ -131,6 +141,7 @@ impl Receptor {
             huella: id.huella.clone(),
             eventos,
             uniones: Mutex::new(HashMap::new()),
+            activas: Mutex::new(HashMap::new()),
             siguiente: AtomicU64::new(1),
         };
         Ok((Arc::new(r), rx))
@@ -161,6 +172,40 @@ impl Receptor {
         }
     }
 
+    /// Deja de recibir un envío en marcha: quien envía se entera de que se ha cancelado aquí.
+    pub fn cancelar(&self, id: u64) {
+        let activa = self.activas.lock().unwrap().remove(&id);
+        activa.iter().flat_map(|a| &a.conns).for_each(|c| c.close(CODIGO_CANCELADO.into(), MOTIVO_CANCELADO.as_bytes()));
+    }
+
+    /// Si quien envía se cortó y vuelve enseguida, su sesión anterior sigue abierta hasta que
+    /// caduca (30 s) y las dos escribirían en los mismos archivos. Se cierra la vieja y se espera
+    /// a que guarde lo que tenía, para seguir desde ahí.
+    async fn relevar(&self, id: u64, de: String, rutas: HashSet<String>) -> Result<()> {
+        let viejas: Vec<u64> = {
+            let mut activas = self.activas.lock().unwrap();
+            let viejas = activas
+                .iter()
+                .filter(|(i, a)| **i < id && a.de == de && !a.rutas.is_disjoint(&rutas))
+                .map(|(i, a)| {
+                    a.conns.iter().for_each(|c| c.close(CODIGO_RELEVADO.into(), b"relevado"));
+                    *i
+                })
+                .collect();
+            let yo = activas.get_mut(&id).context(MOTIVO_CANCELADO)?;
+            yo.de = de;
+            yo.rutas = rutas;
+            viejas
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            while viejas.iter().any(|v| self.activas.lock().unwrap().contains_key(v)) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        Ok(())
+    }
+
     pub fn cerrar(&self) {
         self.endpoint.close(0u32.into(), b"cerrado");
     }
@@ -180,7 +225,9 @@ impl Receptor {
             }
             Saludo::Manifiesto(m) => {
                 let id = self.siguiente.fetch_add(1, Ordering::Relaxed);
+                self.activas.lock().unwrap().insert(id, Activa { conns: vec![conn.clone()], de: String::new(), rutas: HashSet::new() });
                 let resultado = self.atender(id, conn, ctl_tx, ctl_rx, m).await;
+                self.activas.lock().unwrap().remove(&id);
                 let _ = self.eventos.send(EventoRecepcion::Terminado {
                     id,
                     resultado: resultado.map_err(|e| format!("{e:#}")),
@@ -367,6 +414,28 @@ impl Drop for Limpieza<'_> {
     }
 }
 
+/// Manda los índices de los archivos según se completan, hasta que se cierra `fin`.
+/// `avisados`: los que ya se dijeron en la respuesta.
+async fn avisar_completos(conn: quinn::Connection, estados: Arc<Vec<Mutex<EstadoArchivo>>>, mut avisados: Vec<bool>, mut fin: oneshot::Receiver<()>) {
+    let Ok(mut s) = conn.open_uni().await else { return };
+    loop {
+        let ultimo = tokio::time::timeout(Duration::from_millis(300), &mut fin).await.is_ok();
+        let nuevos: Vec<u32> = (0..estados.len())
+            .filter(|&i| !avisados[i] && estados[i].lock().unwrap().completo)
+            .map(|i| i as u32)
+            .collect();
+        nuevos.iter().for_each(|&i| avisados[i as usize] = true);
+        if !nuevos.is_empty() && enviar_json(&mut s, &nuevos).await.is_err() {
+            return;
+        }
+        if ultimo {
+            break;
+        }
+    }
+    let _ = s.finish();
+    let _ = s.stopped().await;
+}
+
 async fn rechazar(conn: &quinn::Connection, ctl_tx: &mut quinn::SendStream, motivo: &str) -> Result<Resumen> {
     let r = Respuesta {
         aceptado: false,
@@ -374,6 +443,7 @@ async fn rechazar(conn: &quinn::Connection, ctl_tx: &mut quinn::SendStream, moti
         completos: vec![],
         hechos: vec![],
         existentes: vec![],
+        avisos: false,
     };
     enviar_json(ctl_tx, &r).await?;
     let _ = ctl_tx.finish();
@@ -426,7 +496,7 @@ impl Receptor {
 
         // Un texto no lleva más: se acepta y se cierra.
         if m.texto.is_some() {
-            let vacia = Respuesta { aceptado: true, motivo: None, completos: vec![], hechos: vec![], existentes: vec![] };
+            let vacia = Respuesta { aceptado: true, motivo: None, completos: vec![], hechos: vec![], existentes: vec![], avisos: false };
             enviar_json(&mut ctl_tx, &vacia).await?;
             let resumen = Resumen { archivos_completos: 0, bytes_recibidos: 0 };
             enviar_json(&mut ctl_tx, &resumen).await?;
@@ -434,6 +504,9 @@ impl Receptor {
             let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
             return Ok(resumen);
         }
+
+        let de = tls::huella_remota(&conn).unwrap_or_else(|| format!("{} {}", m.id_dispositivo, conn.remote_address().ip()));
+        self.relevar(id, de, m.archivos.iter().map(|a| a.ruta.clone()).collect()).await?;
 
         let carpeta = self.carpeta();
         let archivos = m.archivos.clone();
@@ -458,7 +531,7 @@ impl Receptor {
         let (union_tx, mut union_rx) = mpsc::unbounded_channel();
         self.uniones.lock().unwrap().insert(m.sesion, union_tx);
         let mut limpieza = Limpieza { receptor: self, sesion: m.sesion, ticker: None };
-        enviar_json(&mut ctl_tx, &Respuesta { aceptado: true, motivo: None, completos, hechos, existentes }).await?;
+        enviar_json(&mut ctl_tx, &Respuesta { aceptado: true, motivo: None, completos, hechos, existentes, avisos: m.avisos }).await?;
 
         // Los que eran distintos se guardan con otro nombre, enteros.
         let conf: Confirmacion = recibir_json(&mut ctl_rx).await.context("faltó la confirmación")?;
@@ -478,6 +551,7 @@ impl Receptor {
                 .await
                 .context("no llegaron todas las conexiones del envío")?
                 .context("sesión cerrada")?;
+            self.activas.lock().unwrap().get_mut(&id).context(MOTIVO_CANCELADO)?.conns.push(extra.clone());
             conns.push(extra);
         }
 
@@ -493,6 +567,13 @@ impl Receptor {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                 }
             }));
+        }
+        // Qué archivos están ya enteros, para que quien envía sepa cuáles faltan si se corta.
+        let (fin_tx, fin_rx) = oneshot::channel::<()>();
+        let mut avisador = JoinSet::new();
+        if m.avisos {
+            let ya = estados.iter().map(|e| e.lock().unwrap().completo).collect();
+            avisador.spawn(avisar_completos(conn.clone(), estados.clone(), ya, fin_rx));
         }
         let carpetas = Arc::new(Mutex::new(HashSet::new()));
         // Escrituras en vuelo a la vez (memoria máx. ≈ ESCRITURAS × 1 MiB).
@@ -558,7 +639,8 @@ impl Receptor {
         }
 
         if let Some(e) = error {
-            // Guardar lo recibido para poder reanudar.
+            // Guardar lo recibido para poder reanudar, cuando acaben las escrituras empezadas.
+            let _ = cupo.acquire_many(ESCRITURAS_EN_VUELO as u32).await;
             for est in estados.iter() {
                 let mut e = est.lock().unwrap();
                 e.archivo = None;
@@ -567,11 +649,24 @@ impl Receptor {
             return Err(e.context("envío interrumpido; lo recibido queda guardado para reanudar"));
         }
 
+        // El último aviso tiene que salir antes de cerrar, sobre todo si falta algo.
+        drop(fin_tx);
+        let _ = tokio::time::timeout(Duration::from_secs(5), avisador.join_next()).await;
+
         let mut archivos_completos = 0;
+        let mut falta = None;
         for est in estados.iter() {
-            let e = est.lock().unwrap();
-            ensure!(e.completo, "falta parte de {}", e.destino.display());
-            archivos_completos += 1;
+            let mut e = est.lock().unwrap();
+            if e.completo {
+                archivos_completos += 1;
+            } else {
+                e.archivo = None;
+                let _ = e.guardar();
+                falta.get_or_insert_with(|| e.destino.display().to_string());
+            }
+        }
+        if let Some(f) = falta {
+            bail!("falta parte de {f}");
         }
         let resumen = Resumen { archivos_completos, bytes_recibidos: recibidos.load(Ordering::Relaxed) };
         enviar_json(&mut ctl_tx, &resumen).await?;
@@ -579,5 +674,225 @@ impl Receptor {
         let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
         drop(limpieza);
         Ok(resumen)
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use crate::emisor::{self, OpcionesEnvio};
+
+    fn carpeta_prueba() -> PathBuf {
+        let p = std::env::temp_dir().join(format!("gzdrop-motor-{:x}", rand::random::<u64>()));
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn aceptar_todo(mut eventos: mpsc::UnboundedReceiver<EventoRecepcion>) {
+        tokio::spawn(async move {
+            while let Some(ev) = eventos.recv().await {
+                if let EventoRecepcion::Solicitud(s) = ev {
+                    let _ = s.responder.send(Veredicto::Aceptar);
+                }
+            }
+        });
+    }
+
+    fn opciones(r: &Receptor, rutas: Vec<PathBuf>) -> (OpcionesEnvio, Arc<Mutex<Vec<String>>>) {
+        let hechos = Arc::new(Mutex::new(Vec::new()));
+        let mut op = OpcionesEnvio::nuevas(r.direccion(), rutas, "x".into(), "x".into());
+        let h = hechos.clone();
+        op.al_completar = Some(Arc::new(move |v| h.lock().unwrap().extend(v)));
+        (op, hechos)
+    }
+
+    /// Se corta a medias: lo confirmado está de verdad en el destino, y el reintento manda el resto.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn corte_y_reintento() {
+        tls::instalar_proveedor();
+        let base = carpeta_prueba();
+        let rutas: Vec<PathBuf> = (0..40).map(|i| base.join(format!("video{i:02}.bin"))).collect();
+        for (i, p) in rutas.iter().enumerate() {
+            fs::write(p, vec![i as u8; 4 << 20]).unwrap();
+        }
+        let destino = base.join("destino");
+        let (r, eventos) = Receptor::nuevo("127.0.0.1:0".parse().unwrap(), destino.clone()).unwrap();
+        tokio::spawn(r.clone().servir());
+        aceptar_todo(eventos);
+
+        let (mut op, hechos) = opciones(&r, rutas.clone());
+        op.cortar_tras = Some(120 << 20);
+        assert!(emisor::enviar(op).await.is_err());
+        let confirmados = hechos.lock().unwrap().clone();
+        assert!(confirmados.len() < 40, "{}", confirmados.len());
+        for c in &confirmados {
+            assert_eq!(fs::metadata(destino.join(c)).unwrap().len(), 4 << 20, "{c}");
+        }
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (mut op, hechos) = opciones(&r, rutas.clone());
+        op.omitir = confirmados.iter().cloned().collect();
+        emisor::enviar(op).await.unwrap();
+        assert_eq!(confirmados.len() + hechos.lock().unwrap().len(), 40);
+        for (i, p) in rutas.iter().enumerate() {
+            assert_eq!(fs::read(destino.join(p.file_name().unwrap())).unwrap(), vec![i as u8; 4 << 20]);
+        }
+        assert_eq!(fs::read_dir(&destino).unwrap().count(), 40, "sin copias ni restos");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Quien envía desaparece sin cerrar (móvil sin red) y vuelve antes de que caduque su sesión.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn vuelve_con_la_sesion_colgada() {
+        tls::instalar_proveedor();
+        let base = carpeta_prueba();
+        let ruta = base.join("video.mp4");
+        let datos: Vec<u8> = (0..3 * TAM_BLOQUE).map(|i| (i / 7) as u8).collect();
+        fs::write(&ruta, &datos).unwrap();
+        let destino = base.join("destino");
+        let (r, eventos) = Receptor::nuevo("127.0.0.1:0".parse().unwrap(), destino.clone()).unwrap();
+        tokio::spawn(r.clone().servir());
+        aceptar_todo(eventos);
+
+        // Manda un bloque de tres y se queda callado, con la conexión abierta.
+        let mut ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        ep.set_default_client_config(tls::config_cliente(None, None).unwrap());
+        let conn = ep.connect(r.direccion(), "gzdrop").unwrap().await.unwrap();
+        let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+        let m = Manifiesto {
+            version: VERSION,
+            sesion: 1,
+            id_dispositivo: "x".into(),
+            dispositivo: "x".into(),
+            carriles: 1,
+            conexiones: 1,
+            archivos: vec![EntradaManifiesto { ruta: "video.mp4".into(), tamano: 3 * TAM_BLOQUE }],
+            pin: None,
+            texto: None,
+            avisos: false,
+        };
+        enviar_json(&mut tx, &Saludo::Manifiesto(m)).await.unwrap();
+        assert!(recibir_json::<Respuesta>(&mut rx).await.unwrap().aceptado);
+        enviar_json(&mut tx, &Confirmacion::default()).await.unwrap();
+        let mut s = conn.open_uni().await.unwrap();
+        let b = &datos[..TAM_BLOQUE as usize];
+        let c = Cabecera { archivo: 0, bloque: 0, largo: b.len() as u32, hash: *blake3::hash(b).as_bytes() };
+        s.write_all(&c.a_bytes()).await.unwrap();
+        s.write_all(b).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let (op, _) = opciones(&r, vec![ruta]);
+        let inf = tokio::time::timeout(Duration::from_secs(8), emisor::enviar(op)).await.unwrap().unwrap();
+        assert_eq!(inf.bloques_saltados, 1, "se aprovecha lo que tenía la sesión colgada");
+        assert_eq!(fs::read(destino.join("video.mp4")).unwrap(), datos);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(fs::read_dir(&destino).unwrap().count(), 1, "sin restos");
+        assert!(r.activas.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Un archivo encoge después de listarlo: falla solo ese, y se sabe cuál.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn se_sabe_cual_falla() {
+        tls::instalar_proveedor();
+        let base = carpeta_prueba();
+        let rutas: Vec<PathBuf> = (0..6).map(|i| base.join(format!("foto{i}.jpg"))).collect();
+        for p in &rutas {
+            fs::write(p, vec![7u8; 3 << 20]).unwrap();
+        }
+        let destino = base.join("destino");
+        let (r, mut eventos) = Receptor::nuevo("127.0.0.1:0".parse().unwrap(), destino).unwrap();
+        tokio::spawn(r.clone().servir());
+        let malo = rutas[3].clone();
+        tokio::spawn(async move {
+            while let Some(ev) = eventos.recv().await {
+                if let EventoRecepcion::Solicitud(s) = ev {
+                    fs::write(&malo, b"corto").unwrap();
+                    let _ = s.responder.send(Veredicto::Aceptar);
+                }
+            }
+        });
+        let (op, hechos) = opciones(&r, rutas);
+        let e = emisor::enviar(op).await.unwrap_err();
+        assert_eq!(e.downcast_ref::<disco::FalloArchivo>().map(|f| f.0.as_str()), Some("foto3.jpg"), "{e:#}");
+        let mut h = hechos.lock().unwrap().clone();
+        h.sort();
+        assert_eq!(h, ["foto0.jpg", "foto1.jpg", "foto2.jpg", "foto4.jpg", "foto5.jpg"]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Al reanudar no hacen falta los originales de lo ya entregado, y uno perdido no para al resto.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn faltan_originales() {
+        tls::instalar_proveedor();
+        let base = carpeta_prueba();
+        let rutas: Vec<PathBuf> = ["a", "b", "c", "d"].iter().map(|d| base.join(d).join("IMG.jpg")).collect();
+        for i in [1, 3] {
+            fs::create_dir_all(rutas[i].parent().unwrap()).unwrap();
+            fs::write(&rutas[i], vec![i as u8; 1000]).unwrap();
+        }
+        let destino = base.join("destino");
+        let (r, eventos) = Receptor::nuevo("127.0.0.1:0".parse().unwrap(), destino.clone()).unwrap();
+        tokio::spawn(r.clone().servir());
+        aceptar_todo(eventos);
+        // «a» ya se entregó y no está; «c» se ha perdido sin entregar.
+        let (mut op, hechos) = opciones(&r, rutas.clone());
+        op.omitir = ["IMG.jpg".to_string()].into();
+        let e = emisor::enviar(op).await.unwrap_err();
+        assert_eq!(e.downcast_ref::<disco::FalloArchivo>().map(|f| f.0.as_str()), Some("IMG (2).jpg"));
+        let mut h = hechos.lock().unwrap().clone();
+        h.sort();
+        assert_eq!(h, ["IMG (1).jpg", "IMG (3).jpg"]);
+        assert_eq!(fs::read(destino.join("IMG (3).jpg")).unwrap(), vec![3u8; 1000]);
+        // Con todo entregado no hay nada que mandar.
+        let (mut op, _) = opciones(&r, rutas[..1].to_vec());
+        op.omitir = ["IMG.jpg".to_string()].into();
+        assert!(emisor::enviar(op).await.is_ok());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nombres_repetidos_no_chocan() {
+        let base = carpeta_prueba();
+        let rutas: Vec<PathBuf> = ["a/IMG.jpg", "b/img.jpg", "c/IMG.jpg"].iter().map(|r| base.join(r)).collect();
+        for r in &rutas {
+            fs::create_dir_all(r.parent().unwrap()).unwrap();
+            fs::write(r, b"x").unwrap();
+        }
+        let l: Vec<String> = disco::recorrer(&rutas).unwrap().into_iter().map(|a| a.relativa).collect();
+        assert_eq!(l, ["IMG.jpg", "img (1).jpg", "IMG (2).jpg"]);
+        let carpeta = disco::recorrer(&[base.join("a")]).unwrap();
+        assert_eq!(carpeta[0].relativa, "a/IMG.jpg");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelar_desde_el_receptor() {
+        tls::instalar_proveedor();
+        let base = std::env::temp_dir().join(format!("gzdrop-cancelar-{:x}", rand::random::<u64>()));
+        fs::create_dir_all(&base).unwrap();
+        let origen = base.join("grande.bin");
+        File::create(&origen).unwrap().set_len(256 << 20).unwrap();
+
+        let (r, mut eventos) = Receptor::nuevo("127.0.0.1:0".parse().unwrap(), base.join("destino")).unwrap();
+        tokio::spawn(r.clone().servir());
+        let envio = tokio::spawn(emisor::enviar(OpcionesEnvio::nuevas(r.direccion(), vec![origen], "x".into(), "x".into())));
+
+        let mut fin = None;
+        while let Some(ev) = eventos.recv().await {
+            match ev {
+                EventoRecepcion::Solicitud(s) => s.responder.send(Veredicto::Aceptar).unwrap(),
+                EventoRecepcion::Progreso { id, .. } => r.cancelar(id),
+                EventoRecepcion::Terminado { resultado, .. } => {
+                    fin = Some(resultado);
+                    break;
+                }
+            }
+        }
+        assert!(fin.unwrap().is_err());
+        let e = envio.await.unwrap().unwrap_err();
+        assert_eq!(e.downcast_ref::<Rechazado>().map(|r| r.0.as_str()), Some(MOTIVO_CANCELADO), "{e:#}");
+        assert!(!base.join("destino/grande.bin").exists());
+        let _ = fs::remove_dir_all(&base);
     }
 }

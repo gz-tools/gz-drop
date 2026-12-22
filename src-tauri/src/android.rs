@@ -106,9 +106,13 @@ fn carpeta_envio(app: &AppHandle) -> PathBuf {
     app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir()).join("enviar")
 }
 
-/// Al arrancar se borran las copias de la vez anterior.
-pub fn limpiar_cache(app: &AppHandle) {
-    let _ = std::fs::remove_dir_all(carpeta_envio(app));
+/// Al arrancar se borran las copias de la vez anterior, menos las de envíos que se pueden reanudar.
+pub fn limpiar_cache(app: &AppHandle, conservar: &[String]) {
+    for e in std::fs::read_dir(carpeta_envio(app)).into_iter().flatten().flatten() {
+        if !conservar.iter().any(|r| Path::new(r).starts_with(e.path())) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// Nombre seguro para un archivo: sin separadores ni nombres vacíos.
@@ -127,14 +131,26 @@ fn copiar_uno(a: Abierto, destino: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Copia a la caché los archivos de estas direcciones `content://` y devuelve sus rutas.
+/// Copia a la caché los archivos de estas direcciones `content://` y devuelve sus rutas. La de uno
+/// que no se pudo copiar no existe: así la interfaz ve que falta y lo dice.
 pub async fn copiar(app: &AppHandle, uris: Vec<String>) -> Vec<String> {
     if uris.is_empty() {
         return Vec::new();
     }
+    // Con vídeos largos tarda: que no se pare si se apaga la pantalla.
+    let a = app.state::<std::sync::Arc<crate::Estado>>().ajustes();
+    let clave = format!("c{:x}", rand::random::<u64>());
+    ocupar(&clave, if a.ingles() { "Preparing files" } else { "Preparando archivos" });
+    despertar(10 * 60_000);
+    let rutas = copiar_todos(app, uris).await;
+    soltar(&clave, a.ingles(), &a.alias);
+    rutas
+}
+
+async fn copiar_todos(app: &AppHandle, uris: Vec<String>) -> Vec<String> {
     let abiertos = con_actividad(app, move |env, actividad| {
         uris.iter()
-            .filter_map(|u| {
+            .map(|u| {
                 let r = abrir(env, actividad, u);
                 limpiar(env, r)
             })
@@ -149,15 +165,16 @@ pub async fn copiar(app: &AppHandle, uris: Vec<String>) -> Vec<String> {
         abiertos
             .into_iter()
             .enumerate()
-            .filter_map(|(i, a)| {
-                let destino = base.join(i.to_string()).join(nombre_seguro(&a.nombre, i));
-                match copiar_uno(a, &destino) {
-                    Ok(()) => Some(destino.to_string_lossy().into_owned()),
-                    Err(e) => {
-                        eprintln!("no se pudo copiar {}: {e}", destino.display());
-                        None
-                    }
+            .map(|(i, a)| {
+                let carpeta = base.join(i.to_string());
+                let Some(a) = a else { return carpeta.join("ilegible").to_string_lossy().into_owned() };
+                let destino = carpeta.join(nombre_seguro(&a.nombre, i));
+                if let Err(e) = copiar_uno(a, &destino) {
+                    // A medias (sin espacio, por ejemplo) no vale.
+                    eprintln!("no se pudo copiar {}: {e}", destino.display());
+                    let _ = std::fs::remove_file(&destino);
                 }
+                destino.to_string_lossy().into_owned()
             })
             .collect()
     })
@@ -322,7 +339,8 @@ pub async fn actualizar(app: &AppHandle, progreso: impl Fn(u64, u64)) -> Result<
 use jni::objects::JClass;
 use jni::sys::jboolean;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, OnceLock};
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
@@ -374,11 +392,38 @@ pub fn servicio(activo: bool, ingles: bool, alias: &str) {
     })
 }
 
-/// Vuelve a poner «Esperando archivos» en la notificación fija.
-pub fn reposo(ingles: bool, alias: &str) {
-    let (titulo, texto) = listo(ingles, alias);
-    estado(&titulo, &texto);
-    ULTIMO.store(0, Ordering::Relaxed);
+/// Lo que está en marcha: mientras haya algo, el servicio sigue aunque no se reciba con la app cerrada.
+static EN_MARCHA: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+pub fn ocupar(clave: &str, titulo: &str) {
+    let mut m = EN_MARCHA.lock().unwrap();
+    if m.insert(clave.to_string()) {
+        transferir(true, titulo, "");
+    }
+}
+
+/// Ha terminado. Si era lo último, se para el servicio o vuelve a «Esperando archivos».
+pub fn soltar(clave: &str, ingles: bool, alias: &str) {
+    let mut m = EN_MARCHA.lock().unwrap();
+    if m.remove(clave) && m.is_empty() {
+        let (titulo, texto) = listo(ingles, alias);
+        transferir(false, &titulo, &texto);
+        despertar(5_000);
+        ULTIMO.store(0, Ordering::Relaxed);
+    }
+}
+
+fn transferir(activo: bool, titulo: &str, texto: &str) {
+    avisos(|env, ctx, c| {
+        let (t, x) = (env.new_string(titulo)?, env.new_string(texto)?);
+        env.call_static_method(
+            c,
+            "transferir",
+            format!("({CTX}Z{TXT}{TXT})V"),
+            &[JValue::Object(ctx), JValue::Bool(activo as u8), JValue::Object(&t), JValue::Object(&x)],
+        )?;
+        Ok(())
+    })
 }
 
 fn estado(titulo: &str, texto: &str) {
@@ -401,10 +446,15 @@ static ULTIMO: AtomicU64 = AtomicU64::new(0);
 
 /// Progreso de una transferencia: renueva el desvelo y lo enseña en la notificación fija.
 /// Como mucho una vez por segundo, que JNI no es gratis.
-pub fn progreso(titulo: &str, bytes: u64, total: u64) {
+pub fn progreso(clave: &str, titulo: &str, bytes: u64, total: u64) {
     let ahora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let antes = ULTIMO.load(Ordering::Relaxed);
     if ahora.saturating_sub(antes) < 1000 || ULTIMO.compare_exchange(antes, ahora, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    // Uno rezagado de algo ya cancelado no cuenta.
+    let m = EN_MARCHA.lock().unwrap();
+    if !m.contains(clave) {
         return;
     }
     despertar(60_000);

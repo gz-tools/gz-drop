@@ -6,7 +6,7 @@
 //! - Todo va por HTTPS con certificado autofirmado; la huella es el SHA-256 del certificado.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
     path::PathBuf,
     sync::{
@@ -23,7 +23,7 @@ use hyper::{body::Frame, Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use motor::{
     descubrimiento::TipoDispositivo,
-    disco::{self, nombre_libre, ruta_segura},
+    disco::{self, nombre_libre, ruta_segura, FalloArchivo},
     protocolo::{EntradaManifiesto, Rechazado, MOTIVO_PIN, MOTIVO_RECHAZADO},
     receptor::Veredicto,
     tls,
@@ -46,6 +46,8 @@ const GRUPO: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
 const PUERTO: u16 = 53317;
 const ANUNCIAR_CADA: Duration = Duration::from_secs(8);
 const CADUCA: Duration = Duration::from_secs(30);
+/// Una recepción que lleva este tiempo sin que llegue nada se da por cortada.
+const ABANDONADA: Duration = Duration::from_secs(90);
 const API: &str = "/api/localsend/v2";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -142,6 +144,7 @@ struct Sesion {
     bytes: Arc<AtomicU64>,
     total: u64,
     ultimo_aviso: Mutex<Instant>,
+    cancelada: AtomicBool,
 }
 
 pub struct LocalSend {
@@ -219,6 +222,7 @@ impl LocalSend {
                     let _ = l.anunciar(true).await;
                 }
                 l.caducar();
+                l.quitar_abandonadas();
                 tokio::time::sleep(ANUNCIAR_CADA).await;
             }
         });
@@ -290,6 +294,27 @@ impl LocalSend {
         };
         if quitados {
             self.estado.avisar_dispositivos(&self.app);
+        }
+    }
+
+    /// Saca una sesión de la lista: sus subidas en marcha se cortan y las nuevas se rechazan.
+    fn quitar_sesion(&self, cual: impl Fn(&str, &Sesion) -> bool) -> Option<Arc<Sesion>> {
+        let mut m = self.sesiones.lock().unwrap();
+        let clave = m.iter().find(|(k, s)| cual(k, s)).map(|(k, _)| k.clone())?;
+        let s = m.remove(&clave)?;
+        s.cancelada.store(true, Ordering::Relaxed);
+        Some(s)
+    }
+
+    /// Deja de recibir (lo pide la interfaz).
+    pub fn cancelar(&self, id_ui: &str) {
+        self.quitar_sesion(|_, s| s.id_ui == id_ui);
+    }
+
+    /// Quien enviaba se fue sin avisar: sin esto la recepción seguiría «en curso» para siempre.
+    fn quitar_abandonadas(&self) {
+        while let Some(s) = self.quitar_sesion(|_, s| s.ultimo_aviso.lock().unwrap().elapsed() > ABANDONADA) {
+            crate::fin_recepcion(&self.app, &self.estado, s.id_ui.clone(), Err("dejó de llegar".into()));
         }
     }
 
@@ -370,13 +395,24 @@ impl LocalSend {
         texto: Option<String>,
         pin: Option<String>,
         alias: &str,
+        omitir: HashSet<String>,
+        al_completar: impl Fn(Vec<String>) + Send + Sync + 'static,
         progreso: impl Fn(u64, u64) + Send + Sync + 'static,
     ) -> Result<u64> {
         let d = self.dispositivos().into_iter().find(|d| d.id() == id).context("Ese dispositivo ya no está en la red")?;
-        let lista = match &texto {
-            Some(_) => vec![],
-            None => tokio::task::spawn_blocking(move || disco::recorrer(&rutas)).await??,
+        // Lo que no se pueda leer no impide mandar lo demás: se dice al final.
+        let (mut lista, mut ilegibles) = match &texto {
+            Some(_) => (vec![], vec![]),
+            None => tokio::task::spawn_blocking(move || disco::recorrer_lo_legible(&rutas)).await?,
         };
+        lista.retain(|a| !omitir.contains(&a.relativa));
+        ilegibles.retain(|r| !omitir.contains(r));
+        if lista.is_empty() && texto.is_none() {
+            return match ilegibles.pop() {
+                Some(f) => Err(FalloArchivo(f).into()),
+                None => Ok(0),
+            };
+        }
         let mut files = HashMap::new();
         if let Some(t) = &texto {
             files.insert(
@@ -427,6 +463,10 @@ impl LocalSend {
         let p: Preparado = serde_json::from_slice(&r).context("respuesta de LocalSend no válida")?;
         let total: u64 = p.files.keys().filter_map(|k| k.parse::<usize>().ok()).filter_map(|i| lista.get(i)).map(|a| a.tamano).sum();
         let enviados = Arc::new(AtomicU64::new(0));
+        if texto.is_none() {
+            al_completar(vec![]);
+        }
+        let al_completar = Arc::new(al_completar);
         let progreso = Arc::new(progreso);
         let ticker = {
             let (e, p) = (enviados.clone(), progreso.clone());
@@ -451,13 +491,14 @@ impl LocalSend {
         for (fid, token) in p.files {
             let Some(a) = fid.parse::<usize>().ok().and_then(|i| lista.get(i)).cloned() else { continue };
             let ruta = format!("{API}/upload?sessionId={}&fileId={}&token={}", pct(&p.session_id), pct(&fid), pct(&token));
-            let (cupo, enviados) = (cupo.clone(), enviados.clone());
+            let (cupo, enviados, al_completar) = (cupo.clone(), enviados.clone(), al_completar.clone());
             let (ip, puerto, https) = (d.ip, d.puerto, d.https);
             let yo = self.clon_cliente();
             tareas.spawn(async move {
                 let _p = cupo.acquire_owned().await?;
                 let (e, _) = yo.peticion(ip, puerto, https, Method::POST, &ruta, Cuerpo::Archivo(a.ruta.clone(), a.tamano, enviados)).await?;
                 anyhow::ensure!(e == StatusCode::OK, "LocalSend no aceptó {} ({e})", a.relativa);
+                al_completar(vec![a.relativa]);
                 anyhow::Ok(())
             });
         }
@@ -469,7 +510,10 @@ impl LocalSend {
             }
         }
         progreso(total, total.max(1));
-        Ok(total)
+        match ilegibles.pop() {
+            Some(f) => Err(FalloArchivo(f).into()),
+            None => Ok(total),
+        }
     }
 
     /// Lo justo para hacer peticiones desde otra tarea.
@@ -495,7 +539,7 @@ impl LocalSend {
             (Method::POST, p) if p == format!("{API}/prepare-upload") => self.preparar(req, ip, consulta).await,
             (Method::POST, p) if p == format!("{API}/upload") => self.subir(req, consulta).await,
             (Method::POST, p) if p == format!("{API}/cancel") => {
-                if let Some(s) = consulta.get("sessionId").and_then(|id| self.sesiones.lock().unwrap().remove(id)) {
+                if let Some(s) = consulta.get("sessionId").and_then(|id| self.quitar_sesion(|k, _| k == id)) {
                     crate::fin_recepcion(&self.app, &self.estado, s.id_ui.clone(), Err("cancelado por quien envía".into()));
                 }
                 Ok(vacio(StatusCode::OK))
@@ -571,6 +615,7 @@ impl LocalSend {
                 bytes: Arc::new(AtomicU64::new(0)),
                 total,
                 ultimo_aviso: Mutex::new(Instant::now()),
+                cancelada: AtomicBool::new(false),
             }),
         );
         Ok(json(&Preparado { session_id: sesion_id, files: tokens }))
@@ -602,6 +647,7 @@ impl LocalSend {
             let mut cuerpo = req.into_body();
             let mut n = 0u64;
             while let Some(frame) = cuerpo.frame().await {
+                anyhow::ensure!(!sesion.cancelada.load(Ordering::Relaxed), "recepción cancelada");
                 if let Ok(datos) = frame?.into_data() {
                     f.write_all(&datos).await?;
                     n += datos.len() as u64;
@@ -666,7 +712,10 @@ impl Cliente {
         ruta: &str,
         cuerpo: Cuerpo,
     ) -> Result<(StatusCode, Bytes)> {
-        let tcp = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect((ip, puerto))).await??;
+        let tcp = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect((ip, puerto)))
+            .await
+            .context("no se pudo conectar")?
+            .context("no se pudo conectar")?;
         tcp.set_nodelay(true)?;
         let (largo, tipo) = match &cuerpo {
             Cuerpo::Json(v) => (v.len() as u64, "application/json"),

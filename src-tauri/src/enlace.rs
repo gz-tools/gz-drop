@@ -19,6 +19,8 @@ use tokio::{
     task::JoinHandle,
 };
 
+use crate::datos::tamano;
+
 pub const PUERTO: u16 = 53320;
 
 pub struct Enlace {
@@ -104,13 +106,11 @@ async fn atender(mut s: TcpStream, archivos: &[ArchivoLocal], codigo: &str) -> R
     let ruta = ruta.split('?').next().unwrap_or("");
     let resto = ruta.trim_start_matches('/');
     let Some(resto) = resto.strip_prefix(codigo) else {
-        return responder(&mut s, "404 Not Found", "text/plain; charset=utf-8", "No existe".as_bytes())
-            .await
-            .map(|_| false);
+        return responder(&mut s, "404 Not Found", "text/plain", b"404").await.map(|_| false);
     };
 
     if resto.is_empty() || resto == "/" {
-        let html = pagina(archivos, codigo);
+        let html = pagina(archivos, codigo, ingles(&linea));
         let cuerpo = if cabeza { &b""[..] } else { html.as_bytes() };
         return responder(&mut s, "200 OK", "text/html; charset=utf-8", cuerpo).await.map(|_| false);
     }
@@ -161,16 +161,15 @@ fn html(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn tamano(b: u64) -> String {
-    match b {
-        b if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
-        b if b >= 1_000_000 => format!("{:.1} MB", b as f64 / 1e6),
-        b if b >= 1_000 => format!("{:.1} kB", b as f64 / 1e3),
-        b => format!("{b} B"),
-    }
+/// La página va en el idioma del navegador que la abre: español si es el suyo, si no inglés.
+fn ingles(peticion: &str) -> bool {
+    peticion
+        .lines()
+        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("accept-language")))
+        .is_some_and(|(_, v)| !v.trim().to_ascii_lowercase().starts_with("es"))
 }
 
-fn pagina(archivos: &[ArchivoLocal], codigo: &str) -> String {
+fn pagina(archivos: &[ArchivoLocal], codigo: &str, ingles: bool) -> String {
     let total: u64 = archivos.iter().map(|a| a.tamano).sum();
     let filas: String = archivos
         .iter()
@@ -181,29 +180,43 @@ fn pagina(archivos: &[ArchivoLocal], codigo: &str) -> String {
                 r#"<li><a href="/{codigo}/f/{i}/{}" download><span>{}</span><small>{}</small></a></li>"#,
                 pct(nombre),
                 html(&a.relativa),
-                tamano(a.tamano)
+                tamano(a.tamano, ingles)
             )
         })
         .collect();
     format!(
-        r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        r#"<!doctype html><html lang="{}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GZ Drop</title><style>
 :root{{color-scheme:light dark;font:16px/1.45 system-ui,sans-serif}}
-body{{margin:0;background:light-dark(#eef3fa,#0a1324);color:light-dark(#0b1e3f,#e8f0fb)}}
-header{{background:#0b1e3f;color:#fff;padding:20px}}h1{{margin:0;font-size:24px}}p{{margin:4px 0 0;color:#a9bddf}}
+body{{margin:0;background:light-dark(#eef6ff,#0e1830);color:light-dark(#13211d,#eef6ff)}}
+header{{background:#86c8ff;color:#13211d;padding:20px}}h1{{margin:0;font-size:24px}}p{{margin:4px 0 0;color:#24425f}}
 ul{{list-style:none;margin:0;padding:16px;display:grid;gap:8px;max-width:760px}}
-a{{display:flex;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:12px;text-decoration:none;color:inherit;
-background:light-dark(#fff,#12203b);border:1px solid light-dark(#d3ddeb,#24365a)}}
-a span{{overflow-wrap:anywhere;font-weight:600}}small{{color:light-dark(#4d5d78,#9fb0cc);flex:none}}
-</style></head><body><header><h1>GZ Drop</h1><p>{} · {}. Toca un archivo para descargarlo.</p></header><ul>{filas}</ul></body></html>"#,
-        if archivos.len() == 1 { "1 archivo".to_string() } else { format!("{} archivos", archivos.len()) },
-        tamano(total)
+a{{display:flex;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:14px;text-decoration:none;color:inherit;
+background:light-dark(#fff,#17254a)}}a:focus-visible{{outline:3px solid light-dark(#1b3c8f,#86c8ff);outline-offset:2px}}
+a span{{overflow-wrap:anywhere;font-weight:600}}small{{color:light-dark(#4a5a6e,#a9bcd8);flex:none}}
+</style></head><body><header><h1>GZ Drop</h1><p>{} · {}. {}</p></header><ul>{filas}</ul></body></html>"#,
+        if ingles { "en" } else { "es" },
+        match (archivos.len(), ingles) {
+            (1, false) => "1 archivo".to_string(),
+            (n, false) => format!("{n} archivos"),
+            (1, true) => "1 file".to_string(),
+            (n, true) => format!("{n} files"),
+        },
+        tamano(total, ingles),
+        if ingles { "Tap a file to download it." } else { "Toca un archivo para descargarlo." }
     )
 }
 
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn idioma_de_la_pagina() {
+        assert!(!ingles("GET / HTTP/1.1\r\nAccept-Language: es-ES,es;q=0.9\r\n\r\n"));
+        assert!(ingles("GET / HTTP/1.1\r\naccept-language: en-US\r\n\r\n"));
+        assert!(!ingles("GET / HTTP/1.1\r\n\r\n"));
+    }
 
     async fn get(url: &str) -> (String, Vec<u8>) {
         let sin = url.trim_start_matches("http://");

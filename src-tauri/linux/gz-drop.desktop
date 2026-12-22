@@ -1,6 +1,7 @@
 [Desktop Entry]
 Categories={{categories}}
 Comment={{comment}}
+Comment[en]=Send files between your devices
 Exec={{exec}} %F
 StartupWMClass={{exec}}
 Icon={{icon}}

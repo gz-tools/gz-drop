@@ -39,6 +39,9 @@ pub struct Manifiesto {
     /// Envío de un texto en vez de archivos.
     #[serde(default)]
     pub texto: Option<String>,
+    /// Pide al receptor que vaya diciendo qué archivos tiene ya enteros.
+    #[serde(default)]
+    pub avisos: bool,
 }
 
 /// Primer mensaje de cada conexiÃ³n: un envÃ­o nuevo o una conexiÃ³n extra de un envÃ­o en curso.
@@ -61,6 +64,10 @@ pub struct Respuesta {
     /// Quien envía compara con el suyo y contesta con una `Confirmacion`.
     #[serde(default)]
     pub existentes: Vec<(u32, String)>,
+    /// El receptor irá mandando, por un stream aparte, los índices de los archivos ya enteros
+    /// (`Vec<u32>` cada vez). Los receptores antiguos no lo hacen.
+    #[serde(default)]
+    pub avisos: bool,
 }
 
 /// Tras la `Respuesta`: de los `existentes`, cuáles son distintos. El receptor los guarda
@@ -73,6 +80,12 @@ pub struct Confirmacion {
 /// Motivos de rechazo que entiende quien envía.
 pub const MOTIVO_RECHAZADO: &str = "rechazado";
 pub const MOTIVO_PIN: &str = "pin";
+/// Quien recibe ha cancelado con el envío ya empezado.
+pub const MOTIVO_CANCELADO: &str = "cancelado";
+/// Código con el que se cierran las conexiones en ese caso.
+pub const CODIGO_CANCELADO: u32 = 3;
+/// Código con el que se cierra un envío que quedó colgado cuando el mismo dispositivo lo repite.
+pub const CODIGO_RELEVADO: u32 = 4;
 
 /// El receptor dijo que no (o no contestÃ³ a tiempo).
 #[derive(Debug)]
