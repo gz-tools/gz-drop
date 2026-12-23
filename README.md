@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/img/portada.png" alt="GZ Drop en un ordenador, enviando las fotos de un viaje, y en un móvil que pregunta si las acepta">
+  <img src="docs/img/portada.png" alt="La golondrina de GZ Drop cruza el cielo con un sobre mientras el ordenador envía las fotos de un viaje; en el móvil, posada sobre el aviso, pregunta si las aceptas">
 </p>
 
 <p align="center">
